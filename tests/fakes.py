@@ -77,7 +77,7 @@ class Chan:
     create_voice_channel = create_text_channel
 
     async def history(self, limit=100, before=None, after=None, oldest_first=False):
-        for m in reversed(self.messages):
+        for m in self.messages if oldest_first else reversed(self.messages):
             if (not before or m.id < before.id) and (not after or m.id > after.id):
                 yield m
 

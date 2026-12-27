@@ -137,7 +137,7 @@ room start
    2. Installation ページで Install Link を **None** にする
    3. Bot ページで **Public Bot をオフ**、**Message Content Intent** と **Server Members Intent をオン**にする
    4. 同じページで Reset Token を押し、トークンを控える
-3. **ClaudeのAPIキーを作る**
+3. **ClaudeのAPIキーを作る**（なくても、Claudeを使わない機能だけで動きます）
    [Claude Console](https://platform.claude.com) でクレジットを購入し、APIキーを発行する。使った分だけかかり、ProやMaxなどの月額プランとは別の支払いです。Console側でも利用上限を設定してください。
 4. **GitHubの鍵を作る**（GitHubとつなぐ場合）
    1. GitHubの [Fine-grained tokens](https://github.com/settings/personal-access-tokens) で Generate new token を押す

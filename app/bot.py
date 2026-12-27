@@ -118,6 +118,8 @@ class Bot(discord.Client):
 
     # ---- AI ----
     def budget(self, category_id) -> float:
+        if not self.cfg.ai:
+            raise Refuse("ClaudeのAPIキーがまだ設定されていないため、この機能は使えません。")
         left = min(self.settings.number(category_id, "turn_limit"),
                    self.settings.number(category_id, "monthly_limit") - self.store.used(category_id),
                    self.settings.number(COMMON, "total_limit") - self.store.used_total())
@@ -142,7 +144,7 @@ class Bot(discord.Client):
             try:
                 budget = self.budget(category_id)
             except Refuse as e:
-                await channel.send(f"💰 {e}")
+                await channel.send(f"{'💰' if self.cfg.ai else '🔌'} {e}")
                 return
             row = self.store.one("SELECT * FROM sessions WHERE channel_id=?", channel.id)
             if message:

@@ -1,4 +1,5 @@
 """企画の作成から、役割分担、Issue、着手、重なり、結果の報告までを通しで確かめる。"""
+import dataclasses
 import io
 import json
 import tempfile
@@ -193,6 +194,33 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         before = len(thread.messages)
         await self.go_poll()
         self.assertEqual(len(thread.messages), before)
+
+    async def test_without_claude(self):
+        """APIキーがなくても、報告からIssue、着手までできる。"""
+        await self.start()
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, ai=False)
+        self.asked.clear()
+        thread = await self.topic()
+        self.assertNotIn("Claude", thread.text())
+        i = await self.press("topic_issue", self.hana, thread.id, thread)
+        self.assertIn("APIキーがまだ", i.said)
+        self.assertIn("壁をすり抜ける", i.said)
+        self.assertIn("【バグ】", i.said)
+        shown = await (await i.click("直す")).fill("壁を抜ける", "内容を手で書いた", "Player")
+        self.assertNotIn("APIキーがまだ", shown.said)
+        await shown.click("登録する")
+        n = max(self.gh.items)
+        self.assertIn("内容を手で書いた", self.gh.items[n]["body"])
+        self.assertIn("担当になりました", (await (await self.press("claim", self.taro, n, thread)).fill("Player")).said)
+        plan = self.ch("plan_ch")
+        await self.bot.chat(self.c, plan, Msg(plan, "どう？", self.hana))
+        self.assertIn("APIキーがまだ", plan.text())
+        for act in ("role_draft", "explain"):
+            self.gh.prs.setdefault(n, {"title": "x", "body": ""})
+            self.store.run("UPDATE members SET can='x'")
+            self.store.set_project(self.c, sheet="")
+            self.assertIn("APIキーがまだ", (await self.press(act, self.taro, n)).said, act)
+        self.assertEqual(self.asked, [])
 
     async def test_similar_and_public(self):
         self.gh.private = False

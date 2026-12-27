@@ -26,9 +26,10 @@ DRAFT = """チームの話し合いから、GitHubのIssueの下書きを日本�
 async def opened(bot, thread, starter, category_id, kind: str) -> None:
     """新しい話題が立ったとき。"""
     bot.store.run("INSERT OR IGNORE INTO topics VALUES(?,?,?,?)", thread.id, category_id, kind, starter.author.id)
-    await thread.send(f"話がまとまったら「Issueにする」を押してください。{bot.user.mention} と呼ぶと、Claudeも話し合いに参加します。",
+    call = f"{bot.user.mention} と呼ぶと、Claudeも話し合いに参加します。" if bot.cfg.ai else ""
+    await thread.send(f"話がまとまったら「Issueにする」を押してください。{call}",
                       view=buttons(Act("topic_issue", category_id, thread.id, "Issueにする", BLUE)), allowed_mentions=QUIET)
-    if kind == "bug":
+    if kind == "bug" and bot.cfg.ai:
         try:
             data = ai.parse_json(await bot.ask(category_id, CHECK, f"題名: {thread.name}\n本文: {starter.clean_content}\n添付: {len(starter.attachments)}個"))
         except (ai.AIError, Refuse) as e:
@@ -44,6 +45,13 @@ async def transcript(thread, limit=100) -> str:
         if not m.author.bot and m.type in (discord.MessageType.default, discord.MessageType.reply) and m.clean_content:
             lines.append(f"[{m.author.display_name}] {m.clean_content}")
     return "\n".join(reversed(lines))[-30000:]
+
+
+async def first_post(thread) -> str:
+    async for m in thread.history(limit=20, oldest_first=True):
+        if not m.author.bot and m.clean_content:
+            return m.clean_content[:3000]
+    return ""
 
 
 def body_of(data: dict) -> str:
@@ -67,16 +75,25 @@ async def topic_issue(bot, i, category_id, thread_id):
     names = [r["name"] for r in tracker.releases(bot.store, category_id)]
     material = (f"役割分担:\n{p['sheet']}\n\n公開予定: {'、'.join(names) or 'なし'}\n\n決定事項:\n{ws.read('docs/決定事項.md')[-4000:]}\n\n"
                 f"話し合いの題名: {i.channel.name}\n話し合い:\n{await transcript(i.channel)}")
-    data = ai.parse_json(await bot.ask(category_id, DRAFT, material))
+    note = ""
+    try:
+        data = ai.parse_json(await bot.ask(category_id, DRAFT, material))
+    except (ai.AIError, Refuse) as e:
+        # Claudeが使えなくても、手で書いて登録できるようにする
+        first = await first_post(i.channel)
+        data = {"what": first, "kind": "bug" if bot.store.one("SELECT 1 FROM topics WHERE thread_id=? AND kind='bug'", thread_id) else "task"}
+        note = f"✍️ {e}\n最初の投稿から用意しました。「直す」で、理由と完了の条件を書いてください。"
     draft = {"title": cut(str(data.get("title") or i.channel.name), 100), "body": body_of(data), "release": data["release"] if data.get("release") in names else None,
              "kind": data["kind"] if data.get("kind") in KINDS else "task", "areas": [str(a) for a in data.get("areas") or []][:10],
-             "role": str(data.get("role") or ""), "rest": [cut(str(r), 100) for r in data.get("rest") or []][:3]}
+             "role": str(data.get("role") or ""), "rest": [cut(str(r), 100) for r in data.get("rest") or []][:3], "note": note}
     await preview(bot, i, category_id, thread_id, draft)
 
 
 async def preview(bot, i, category_id, thread_id, draft, edit=False) -> None:
     p = bot.store.project(category_id)
     text = [f"**【{KINDS[draft['kind']]}】{draft['title']}**", cut(draft["body"], 1200)]
+    if draft.get("note"):
+        text.insert(0, draft["note"])
     if near := similar(bot.store, category_id, draft["title"]):
         text.append("⚠️ **似たIssueがあります:** " + "、".join(f"[#{r['number']} {cut(r['title'], 40)}](<{r['url']}>)" for r in near))
     if draft["rest"]:
@@ -92,7 +109,7 @@ async def preview(bot, i, category_id, thread_id, draft, edit=False) -> None:
 
     async def change(i):
         async def done(i, v):
-            draft.update(title=v[0].strip(), body=v[1].strip(), areas=areas_of(v[2]))
+            draft.update(title=v[0].strip(), body=v[1].strip(), areas=areas_of(v[2]), note="")
             await preview(bot, i, category_id, thread_id, draft, edit=True)
         await i.response.send_modal(Modal("下書きを直す", [field("題名", draft["title"], limit=100), field("本文", draft["body"], long=True),
                                                     field("触る場所（、で区切る）", "、".join(draft["areas"]), required=False, limit=500)], done))

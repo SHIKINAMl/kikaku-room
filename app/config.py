@@ -24,12 +24,12 @@ class Config:
     monthly_limit: float = 10.0      # 企画ごとの月の上限（ドル）
     turn_limit: float = 0.5          # 1回の上限（ドル）
     wait_minutes: int = 60           # 質問の返事を待つ時間
+    ai: bool = True                  # APIキーがなければ False。Claude以外の機能だけで動く
 
 
 def load() -> Config:
-    missing = [n for n in ("DISCORD_TOKEN", "ANTHROPIC_API_KEY") if not os.environ.get(n, "").strip()]
-    if missing:
-        raise SystemExit(f".env の {' と '.join(missing)} が空です。README の「準備」を見て設定してください。")
+    if not os.environ.get("DISCORD_TOKEN", "").strip():
+        raise SystemExit(".env の DISCORD_TOKEN が空です。README の「準備」を見て設定してください。")
     config = Config(
         discord_token=os.environ["DISCORD_TOKEN"].strip(),
         github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
@@ -41,6 +41,7 @@ def load() -> Config:
         monthly_limit=_number("MONTHLY_LIMIT_USD", Config.monthly_limit, float),
         turn_limit=_number("TURN_LIMIT_USD", Config.turn_limit, float),
         wait_minutes=_number("WAIT_MINUTES", Config.wait_minutes, int),
+        ai=bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
     )
     # Claudeを動かすプログラムに、DiscordとGitHubの鍵を引き継がせない
     os.environ.pop("DISCORD_TOKEN", None)

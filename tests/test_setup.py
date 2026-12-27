@@ -24,17 +24,21 @@ def cfg(guild=None):
 class SetupTest(unittest.IsolatedAsyncioTestCase):
     def test_config(self):
         with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(SystemExit, "DISCORD_TOKEN と ANTHROPIC_API_KEY"):
+            with self.assertRaisesRegex(SystemExit, "DISCORD_TOKEN"):
                 config.load()
         base = {"DISCORD_TOKEN": "x", "ANTHROPIC_API_KEY": "y", "GUILD_ID": "", "GITHUB_TOKEN": "g"}
         with patch.dict(os.environ, base, clear=True):
-            self.assertIsNone(config.load().guild_id)
+            loaded = config.load()
+            self.assertIsNone(loaded.guild_id)
+            self.assertTrue(loaded.ai)
             self.assertFalse({"DISCORD_TOKEN", "GITHUB_TOKEN"} & set(os.environ))
+        with patch.dict(os.environ, {**base, "ANTHROPIC_API_KEY": ""}, clear=True):
+            self.assertFalse(config.load().ai)
         with patch.dict(os.environ, {**base, "WAIT_MINUTES": "abc"}, clear=True):
             with self.assertRaisesRegex(SystemExit, "WAIT_MINUTES"):
                 config.load()
 
-    async def results(self, guilds, flags=1 << 19 | 1 << 15, guild=None, claude=200, token=200, github=200):
+    async def results(self, guilds, flags=1 << 19 | 1 << 15, guild=None, claude=200, token=200, github=200, key="key"):
         async def get(session, url, headers):
             if "anthropic" in url:
                 return claude, {}
@@ -42,11 +46,12 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
                 return github, {"login": "me"}
             return token, guilds if url.endswith("guilds") else {"id": "42", "name": "n", "flags": flags}
         with patch.object(check, "get", get):
-            return await check.check(cfg(guild), "key", None)
+            return await check.check(cfg(guild), key, None)
 
     async def test_check(self):
         one, two = [{"id": "1", "name": "A"}], [{"id": "1", "name": "A"}, {"id": "2", "name": "B"}]
         self.assertTrue(all(ok for ok, _ in await self.results(one)))
+        self.assertTrue(all(ok for ok, _ in await self.results(one, claude=401, key="")))
         self.assertIn("client_id=42", str(await self.results([])))
         for bad in (dict(guilds=two), dict(guilds=one, guild=9), dict(guilds=one, flags=0), dict(guilds=one, flags=1 << 19),
                     dict(guilds=one, claude=401), dict(guilds=one, token=401), dict(guilds=one, github=401)):

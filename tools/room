@@ -44,7 +44,7 @@ cmd_config() {
   chmod 600 .env
   echo "鍵を貼ってください。安全のため、貼っても画面には何も出ません。"
   ask_value DISCORD_TOKEN "Discordのトークン"
-  ask_value ANTHROPIC_API_KEY "ClaudeのAPIキー"
+  ask_value ANTHROPIC_API_KEY "ClaudeのAPIキー（あとで設定するならEnter）"
   ask_value GITHUB_TOKEN "GitHubの鍵（使わないならEnter）"
   echo "✅ .env に保存しました。"
 }

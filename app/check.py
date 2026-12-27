@@ -43,6 +43,9 @@ async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
         results.append((status == 200, f"GitHubの鍵: {me['login']}" if status == 200 else f"GitHubの鍵が使えません（{status}）。GITHUB_TOKEN を確認してください。"))
     else:
         results.append((True, "GitHubの鍵: なし（企画と役割分担だけ使えます）"))
+    if not api_key:
+        results.append((True, "ClaudeのAPIキー: なし（Claude以外の機能だけで動きます）"))
+        return results
     for model in dict.fromkeys((cfg.model_light, cfg.model_deep)):
         status, _ = await get(session, CLAUDE + model, {"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         problem = {401: "APIキーが使えません。ANTHROPIC_API_KEY を確認してください。",
@@ -58,7 +61,7 @@ async def run() -> bool:
     cfg = config.load()
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            results = await check(cfg, os.environ["ANTHROPIC_API_KEY"].strip(), session)
+            results = await check(cfg, os.environ.get("ANTHROPIC_API_KEY", "").strip(), session)
     except (aiohttp.ClientError, asyncio.TimeoutError):
         print("❌ インターネットに接続できませんでした。")
         return False
@@ -66,7 +69,7 @@ async def run() -> bool:
     for ok, text in results:
         print("✅" if ok else "❌", text)
     good = all(ok for ok, _ in results)
-    print("\n準備ができました。APIのクレジット残高はConsoleで確認してください。" if good else "\n❌ を直してから、もう一度実行してください。")
+    print("\n準備ができました。" if good else "\n❌ を直してから、もう一度実行してください。")
     return good
 
 
