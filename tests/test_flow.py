@@ -25,7 +25,7 @@ DRAFT = {"title": "ジャンプで壁をすり抜ける", "kind": "bug", "what":
          "areas": ["Assets/Scripts/Player"], "role": "プログラム", "rest": []}
 
 
-class FlowTest(unittest.IsolatedAsyncioTestCase):
+class Base(unittest.IsolatedAsyncioTestCase):
     forum = True
 
     async def asyncSetUp(self):
@@ -49,6 +49,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.store = self.bot.store
 
     async def cmd(self, name, user, channel, *args, **kw):
+        if name in ("invite", "github", "use", "done", "report", "asset check", "release set", "release mark", "release done"):
+            return await self.by_button(name, user, channel, *args)
         c = self.bot.tree
         for part in name.split():
             c = c.get_command(part)
@@ -58,6 +60,36 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         except Exception as e:
             await explain_error(i, e)
         return i
+
+    async def by_button(self, name, user, channel, *args):
+        """ふだんの操作は、コマンドではなくボタンで行う。"""
+        act = {"github": "login", "done": "free", "report": "report", "asset check": "asset_check", "release set": "rel_add", "release mark": "rel_mark", "release done": "rel_end"}.get(name, name)
+        if name == "invite":
+            i = Press(user, self.g, channel, self.bot)
+            try:
+                await self.bot.add_member(i, self.bot.project_of(channel)["category_id"], args[0], False)
+            except Exception as e:
+                await explain_error(i, e)
+            return i
+        i = await self.press(act, user, args[0] if name == "release mark" else 0, channel)
+        if i.modal:
+            return await i.fill(*args)
+        if name in ("done", "release mark", "release done") and i.view:
+            menu, want = i.view.children[0], args[-1] if name != "release mark" or len(args) > 1 else "公開予定から外す"
+            return await self.pick(i, next(o.value for o in menu.options if o.label.startswith(want)))
+        return i
+
+    async def pick(self, i, *values, user=None):
+        """返事に付いている選択肢から選ぶ。"""
+        menu = next(x for x in i.view.children if hasattr(x, "options"))
+        self.assertLessEqual(set(values), {o.value for o in menu.options})
+        p = Press(user or i.user, self.g, i.channel, self.bot)
+        with patch.object(type(menu), "values", list(values)):
+            try:
+                await menu.callback(p)
+            except Exception as e:
+                await i.view.on_error(p, e, menu)
+        return p
 
     async def press(self, act, user, b=0, channel=None):
         i = Press(user, self.g, channel or self.ch("roles_ch"), self.bot)
@@ -106,6 +138,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def go_poll(self):
         await self.bot.visit(self.c, 0)
 
+
+class FlowTest(Base):
     # ---- 役割分担 ----
     async def test_roles_phase(self):
         await self.cmd("project new", self.boss, None, "ゲーム")
@@ -389,7 +423,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.go_poll()
         self.assertIn("が使用中の `src`", feed.text())
         self.assertIn("だけです", (await self.cmd("done", self.taro, self.ch("plan_ch"), "src")).said)
-        self.assertIn("空きました", (await self.cmd("done", self.hana, self.ch("plan_ch"), "src")).said)
+        self.assertIn("返しました", (await self.cmd("done", self.hana, self.ch("plan_ch"), "src")).said)
         self.assertIn("作業の状況", self.bot.space(self.c).read("status/作業状況.md"))
 
     async def test_nudge(self):
@@ -438,7 +472,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.issue(m)["release"], "体験版")
         self.assertIn("残っているIssueが1件", (await self.cmd("release done", self.boss, plan, "展示会")).said)
         await self.go_poll()
-        said = (await self.cmd("release list", self.taro, plan)).said
+        said = "\n".join(tracker.release_lines(self.store, self.c))
         self.assertIn("日付は未定", said)
         self.assertNotIn("展示会", said)
         await self.cmd("release mark", self.taro, plan, n)
@@ -462,7 +496,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             await self.bot.on_guild_join(self.g)
         ch = {c.name: c for c in self.g.channels.values()}
-        self.assertEqual(set(ch), {"もとからある", "はじめに", "共通", "お知らせ", "雑談", "質問", "共通資料", "作業通話", "企画ルーム管理", "参加申請", "設定", "変更履歴", "共通ルール"})
+        self.assertEqual(set(ch), {"もとからある", "はじめに", "共通", "お知らせ", "雑談", "質問", "共通資料", "作業通話", "掲示板", "アイデア箱", "参考資料", "企画ルーム管理", "参加申請", "設定", "変更履歴", "共通ルール"})
         self.assertIsNone(ch["もとからある"].overwrites)
         role = {r.name: r for r in self.g.roles.values()}
         self.assertEqual({r.name for r in self.boss.roles}, {"メンバー", "企画ルーム管理者"})
@@ -475,7 +509,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([can(n, everyone)[0] for n in ("お知らせ", "雑談", "作業通話", "共通資料", "設定")], [False] * 5)
         self.assertEqual([can(n, member) for n in ("お知らせ", "雑談", "共通資料", "設定")], [(True, False), (True, True), (True, False), (None, None)])
         self.assertEqual([can(n, manager) for n in ("お知らせ", "設定")], [(True, True), (True, False)])
-        self.assertEqual(len(ch["設定"].messages), 1)
+        self.assertEqual([can(n, member) for n in ("掲示板", "アイデア箱")], [(True, False), (True, True)])
+        self.assertEqual([len(ch[n].messages) for n in ("設定", "掲示板", "アイデア箱", "参考資料")], [1] * 4)
         first = ch["はじめに"]
         self.assertEqual(len(first.messages), 1)
         self.assertIn("# 企画開発室へようこそ", first.text())

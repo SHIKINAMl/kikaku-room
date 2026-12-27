@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, assets, docs_sync, roles, server, topics, tracker
+from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, topics, tracker, upkeep, voice
 from . import config as config_module
 from .agent import Setup, Turn
 from .common import Common
@@ -29,7 +29,7 @@ PERMISSIONS = discord.Permissions(
     manage_threads=True, manage_channels=True, manage_roles=True, manage_messages=True, embed_links=True,
     # ここから下は、ほかの人に禁止するために必要（自分が持つ権限しか変えられない）。ボット自身は使わない
     create_private_threads=True, create_instant_invite=True, mention_everyone=True,
-    attach_files=True, read_message_history=True)
+    attach_files=True, read_message_history=True, add_reactions=True)
 
 
 def invite_url(app_id: int) -> str:
@@ -37,7 +37,7 @@ def invite_url(app_id: int) -> str:
 
 
 def overwrites(guild, me, viewer, member, lead) -> dict[str, dict]:
-    """look = 閲覧専用、talk = メンバーが書き込める。"""
+    """look = 閲覧専用、talk = メンバーが書き込める、panel = ボタンと、スレッドの中の書き込みだけ使える。"""
     O = discord.PermissionOverwrite
     see = dict(view_channel=True, read_message_history=True, send_messages=False, send_messages_in_threads=False,
                create_public_threads=False, create_private_threads=False)
@@ -45,7 +45,8 @@ def overwrites(guild, me, viewer, member, lead) -> dict[str, dict]:
     base = {guild.default_role: O(view_channel=False), viewer: O(**see),
             me: O(view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
                   manage_threads=True, manage_messages=True, embed_links=True, attach_files=True, read_message_history=True)}
-    return {"look": {**base, member: O(**see), lead: O(**see)}, "talk": {**base, member: O(**say_), lead: O(**say_)}}
+    return {"look": {**base, member: O(**see), lead: O(**see)}, "talk": {**base, member: O(**say_), lead: O(**say_)},
+            "panel": {**base, **{r: O(**{**say_, "send_messages": False, "create_public_threads": False}) for r in (member, lead)}}}
 
 
 class Bot(discord.Client):
@@ -260,6 +261,12 @@ class Bot(discord.Client):
             self.store.set_project(category_id, progress_ch=made.id)
             if not p["repo"]:
                 await made.send("GitHubとつなぐと、ここに状況が出ます。管理者が `/project link` を実行してください。")
+        for key, name, topic in (("meet", "会議", "会議の日時、議題、議事録"), ("test", "テストプレイ", "遊べる版と、遊んだ感想")):
+            if not self.get_channel(self.store.place(category_id, key)):
+                made = await category.create_text_channel(name, topic=topic, overwrites=rules["panel"])
+                self.store.set_place(category_id, key, made.id)
+        for key in ("plan", "progress", "meet", "test"):
+            await desk.put(self, category_id, key)
 
     # ---- 起動 ----
     async def setup_hook(self):
@@ -306,6 +313,7 @@ class Bot(discord.Client):
         if guild := self.get_guild(self.guild_id or 0):
             await server.try_prepare(self, guild)
             await server.catch_up(self, guild)
+        await upkeep.awake(self) if not self.patrol else None
         if not self.patrol:
             self.patrol = asyncio.create_task(self.watch())
 
@@ -315,14 +323,27 @@ class Bot(discord.Client):
         await super().close()
 
     async def watch(self):
-        """GitHubの見回り。1つの企画の失敗で、ほかを止めない。"""
+        """見回り。1つの失敗で、ほかを止めない。"""
         count = 0
         while not self.is_closed():
+            await self.patrol_once(count)
             for p in self.store.projects():
                 if p["repo"] and not p["archived"]:
                     await self.visit(p["category_id"], count)
             count += 1
             await asyncio.sleep(EVERY)
+
+    async def patrol_once(self, count: int = 0) -> None:
+        """GitHubを使わない見回り。会議、投票、締め切り、バックアップなど。"""
+        jobs = [("運用", upkeep.tick, count), ("掲示板", plaza.tick), ("文字起こし", voice.tick)]
+        for p in self.store.projects():
+            if not p["archived"]:
+                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("朝の連絡", upkeep.morning))]
+        for name, func, *args in jobs:
+            try:
+                await func(self, *args)
+            except Exception:
+                log.exception("見回りに失敗（%s）", name)
 
     async def visit(self, category_id, count):
         try:
@@ -349,6 +370,8 @@ class Bot(discord.Client):
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
         channel = message.channel
+        if await plaza.posted(self, message):
+            return await voice.memo(self, message)
         p = self.project_of(channel)
         if not p or p["archived"] or not self.is_member(message.author, p):
             return
@@ -359,6 +382,9 @@ class Bot(discord.Client):
             await self.open_topic(channel, message, c, kinds[message.channel.id])
         elif isinstance(channel, discord.Thread) and channel.parent_id in kinds and channel.id == message.id:
             await self.open_topic(channel, message, c, kinds[channel.parent_id])
+        elif isinstance(channel, discord.Thread) and (room := rooms.get(self.store, channel.id)):
+            await rooms.posted(self, message, room)
+            await voice.memo(self, message)
         elif isinstance(channel, discord.Thread):
             topic = self.store.one("SELECT kind FROM topics WHERE thread_id=?", channel.id)
             if not topic:
@@ -369,6 +395,57 @@ class Bot(discord.Client):
             return
         if self.user in message.mentions:
             self.spawn(self.chat(c, channel, message))
+
+    async def on_raw_reaction_add(self, payload):
+        if payload.guild_id != self.guild_id or not payload.member or payload.member.bot:
+            return
+        if await plaza.reacted(self, payload, True):
+            return
+        room = rooms.get(self.store, payload.channel_id)
+        if room and self.is_member(payload.member, self.store.project(room["category_id"])):
+            await rooms.reacted(self, payload, room)
+
+    async def on_raw_reaction_remove(self, payload):
+        if payload.guild_id == self.guild_id:
+            await plaza.reacted(self, payload, False)
+
+    async def on_raw_message_delete(self, payload):
+        if payload.guild_id == self.guild_id:
+            plaza.removed(self, payload.message_id)
+
+    async def on_voice_state_update(self, member, before, after):
+        if member.guild.id == self.guild_id:
+            await voice.moved(self, member, before, after)
+
+    # ---- ボタンとコマンドの両方から使うもの ----
+    def set_login(self, user, name: str) -> str:
+        name = name.strip().lstrip("@").removeprefix("https://github.com/").strip("/")
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", name):
+            raise Refuse("GitHubのユーザー名を、半角で書いてください。")
+        if (other := self.store.user_of(name)) and other != user.id:
+            raise Refuse("その名前は、ほかの人が登録しています。")
+        self.store.run("REPLACE INTO accounts VALUES(?,?)", user.id, name)
+        self.store.run("UPDATE issues SET assignee_id=? WHERE assignee_login=? COLLATE NOCASE", user.id, name)
+        return f"`{name}` を登録しました。"
+
+    async def add_member(self, i, category_id, user, view_only: bool) -> None:
+        self.need_member(i.user, category_id)
+        if user.bot:
+            raise Refuse("ボットは追加できません。")
+        store, p = self.store, self.store.project(category_id)
+        # まとめ役が決まるまでは、企画を作った人たちで集められるようにする
+        if p["confirmed"] or not self.is_member(i.user, p):
+            self.need_lead(i.user, category_id)
+        common = int(store.meta("member_role") or 0)
+        if common and not self.has_role(user, common):
+            raise Refuse(f"{user.display_name} さんは、まだサーバーの参加を承認されていません。管理者が <#{store.meta('requests_ch')}> で承認してから追加してください。")
+        await i.response.defer()
+        await user.add_roles(i.guild.get_role(p["viewer_role" if view_only else "member_role"]))
+        if not view_only:
+            await roles.join(self, category_id, user)
+            await roles.refresh(self, category_id)
+        await i.followup.send(f"{user.mention} さんが参加しました。" + ("" if view_only else f"<#{p['roles_ch']}> で「自己申告」をお願いします。"),
+                              allowed_mentions=discord.AllowedMentions(users=[user]))
 
 
 @on("deeper")
@@ -493,6 +570,89 @@ async def skills_pr(bot, i, category_id, _):
     await say(i, f"PRを作りました。中身を確かめてマージしてください → <{pr['html_url']}>")
 
 
+# ---- 企画を作る ----
+async def start_project(bot, i, name: str, repo=None, visibility=None, kind=None, lfs=None, made=None) -> None:
+    """企画を作る。made は、カテゴリができたあとにすること。"""
+    await i.response.defer(ephemeral=True)
+    if not repo and (visibility or kind or lfs):
+        raise Refuse("公開範囲や種類を選ぶときは、`repo` にリポジトリの名前も入れてください。")
+    if not repo:
+        category_id = await create_project(bot, i, name)
+        if made:
+            await made(category_id)
+        return await done_new(bot, i, category_id, bool(bot.cfg.github_org) and bot.is_admin(i.user))
+    plan = repo_plan(bot, visibility, kind, lfs)
+    repo = await check_repo(bot, i.user, repo)   # カテゴリを作る前に、名前と権限を確かめる
+
+    async def go(i):
+        await i.response.edit_message(content="作っています…（1分ほどかかることがあります）", view=None)
+        category_id = await create_project(bot, i, name)
+        if made:
+            await made(category_id)
+        try:
+            text = await make_repo(bot, category_id, repo, plan)
+        except GitHubError as e:
+            await say(i, f"⚠️ Discordのカテゴリは作りましたが、リポジトリは作れませんでした。{e}")
+            return await done_new(bot, i, category_id, True)
+        await say(i, text)
+        await done_new(bot, i, category_id, False)
+    await say(i, f"次の2つを作ります。\n- Discordのカテゴリ: **{name}**\n- GitHubのリポジトリ: **{bot.cfg.github_org}/{repo}**\n{plan_text(plan)}",
+              view=SafeView().button("作る", go, GREEN))
+
+
+async def done_new(bot, i, category_id, offer: bool):
+    view = {"view": buttons(Act("repo_new", category_id, label="GitHubのリポジトリも作る", style=BLUE))} if offer else {}
+    await say(i, f"作成しました → <#{bot.store.project(category_id)['roles_ch']}>", **view)
+
+
+async def create_project(bot, i, name: str) -> int:
+    guild, made = i.guild, []
+    try:
+        for label in ("見るだけ", "メンバー", "まとめ役"):
+            made.append(await guild.create_role(name=f"{name}-{label}"))
+        viewer, member, lead = made
+        rules = overwrites(guild, guild.me, viewer, member, lead)
+        category = await guild.create_category(name, overwrites=rules["look"])
+        made.append(category)
+        ids = {}
+        for key, label, topic, kind in (("roles_ch", "役割分担", "だれが何をするかを決める場所", "talk"),
+                                        ("plan_ch", "企画", "企画の相談。@でボットを呼ぶとClaudeが参加します。", "talk"),
+                                        ("docs_ch", "資料", "企画書・決定事項・役割分担（閲覧専用。変更はClaudeに頼んでください）", "look")):
+            made.append(await category.create_text_channel(label, topic=topic, overwrites=rules[kind]))
+            ids[key] = made[-1].id
+        await bot.space(category.id).create(name)
+        await i.user.add_roles(member)
+    except (discord.HTTPException, GitError, OSError) as e:
+        log.exception("企画の作成に失敗")
+        for item in reversed(made):
+            try:
+                await item.delete()
+            except discord.HTTPException:
+                pass
+        raise Refuse("作成に失敗したので元に戻しました。" + (
+            "ボットの権限が足りません。README の招待URLから入れ直してください。" if isinstance(e, discord.Forbidden) else "ログを確認してください。")) from e
+    bot.store.run(f"INSERT INTO projects(category_id, name, viewer_role, member_role, lead_role, {', '.join(ids)}) VALUES(?,?,?,?,?,?,?,?)",
+                  category.id, name, viewer.id, member.id, lead.id, *ids.values())
+    await roles.join(bot, category.id, i.user)
+    await roles.refresh(bot, category.id)
+    await bot.sync_docs(category.id)
+    await bot.get_channel(ids["plan_ch"]).send(
+        f"**{name}** を始めます。{bot.user.mention} と呼びかけると、Claudeが会話を読んで参加します。\n"
+        f"メンバーの追加や、決まったことの記録は、下のボタンからできます。まず <#{ids['roles_ch']}> で役割を決めましょう。")
+    await desk.put(bot, category.id, "plan")
+    return category.id
+
+
+async def ask_project(bot, i, made=None, name: str = "") -> None:
+    """ボタンから企画を作るときの入力画面。"""
+    async def done(i, v):
+        await start_project(bot, i, v[0].strip(), v[1].strip() if len(v) > 1 else None, made=made)
+    fields = [field("企画の名前", name, limit=50)]
+    if bot.cfg.github_token and bot.cfg.github_org:
+        fields.append(field("GitHubのリポジトリの名前（作らないなら空）", required=False, limit=80, hint="半角。例: magic-circle"))
+    await i.response.send_modal(Modal("新しい企画を作る", fields, done))
+
+
 # ---- コマンド ----
 def register(bot: Bot):
     tree, store = bot.tree, bot.store
@@ -517,67 +677,7 @@ def register(bot: Bot):
     @app_commands.choices(visibility=pick(VISIBILITY), kind=pick({k: x[0] for k, x in KINDS.items()}), lfs=pick(LFS))
     async def new(i: discord.Interaction, name: app_commands.Range[str, 1, 50], repo: app_commands.Range[str, 1, 80] | None = None,
                   visibility: str | None = None, kind: str | None = None, lfs: str | None = None):
-        await i.response.defer(ephemeral=True)
-        if not repo and (visibility or kind or lfs):
-            raise Refuse("公開範囲や種類を選ぶときは、`repo` にリポジトリの名前も入れてください。")
-        if not repo:
-            category_id = await create_project(i, name)
-            return await done_new(i, category_id, bool(bot.cfg.github_org) and bot.is_admin(i.user))
-        plan = repo_plan(bot, visibility, kind, lfs)
-        repo = await check_repo(bot, i.user, repo)   # カテゴリを作る前に、名前と権限を確かめる
-
-        async def go(i):
-            await i.response.edit_message(content="作っています…（1分ほどかかることがあります）", view=None)
-            category_id = await create_project(i, name)
-            try:
-                text = await make_repo(bot, category_id, repo, plan)
-            except GitHubError as e:
-                await say(i, f"⚠️ Discordのカテゴリは作りましたが、リポジトリは作れませんでした。{e}")
-                return await done_new(i, category_id, True)
-            await say(i, text)
-            await done_new(i, category_id, False)
-        await say(i, f"次の2つを作ります。\n- Discordのカテゴリ: **{name}**\n- GitHubのリポジトリ: **{bot.cfg.github_org}/{repo}**\n{plan_text(plan)}",
-                  view=SafeView().button("作る", go, GREEN))
-
-    async def done_new(i, category_id, offer: bool):
-        view = {"view": buttons(Act("repo_new", category_id, label="GitHubのリポジトリも作る", style=BLUE))} if offer else {}
-        await say(i, f"作成しました → <#{store.project(category_id)['roles_ch']}>", **view)
-
-    async def create_project(i, name: str) -> int:
-        guild, made = i.guild, []
-        try:
-            for label in ("見るだけ", "メンバー", "まとめ役"):
-                made.append(await guild.create_role(name=f"{name}-{label}"))
-            viewer, member, lead = made
-            rules = overwrites(guild, guild.me, viewer, member, lead)
-            category = await guild.create_category(name, overwrites=rules["look"])
-            made.append(category)
-            ids = {}
-            for key, label, topic, kind in (("roles_ch", "役割分担", "だれが何をするかを決める場所", "talk"),
-                                            ("plan_ch", "企画", "企画の相談。@でボットを呼ぶとClaudeが参加します。", "talk"),
-                                            ("docs_ch", "資料", "企画書・決定事項・役割分担（閲覧専用。変更はClaudeに頼んでください）", "look")):
-                made.append(await category.create_text_channel(label, topic=topic, overwrites=rules[kind]))
-                ids[key] = made[-1].id
-            await bot.space(category.id).create(name)
-            await i.user.add_roles(member)
-        except (discord.HTTPException, GitError, OSError) as e:
-            log.exception("企画の作成に失敗")
-            for item in reversed(made):
-                try:
-                    await item.delete()
-                except discord.HTTPException:
-                    pass
-            raise Refuse("作成に失敗したので元に戻しました。" + (
-                "ボットの権限が足りません。README の招待URLから入れ直してください。" if isinstance(e, discord.Forbidden) else "ログを確認してください。")) from e
-        store.run(f"INSERT INTO projects(category_id, name, viewer_role, member_role, lead_role, {', '.join(ids)}) VALUES(?,?,?,?,?,?,?,?)",
-                  category.id, name, viewer.id, member.id, lead.id, *ids.values())
-        await roles.join(bot, category.id, i.user)
-        await roles.refresh(bot, category.id)
-        await bot.sync_docs(category.id)
-        await bot.get_channel(ids["plan_ch"]).send(
-            f"**{name}** を始めます。{bot.user.mention} と呼びかけると、Claudeが会話を読んで参加します。\n"
-            f"決まったことは `/decide`、メンバーの追加は `/invite` です。まず <#{ids['roles_ch']}> で役割を決めましょう。")
-        return category.id
+        await start_project(bot, i, name, repo, visibility, kind, lfs)
 
     @group.command(name="link", description="この企画をGitHubのリポジトリとつなぐ（管理者用）")
     @app_commands.describe(repo="例: your-name/your-game")
@@ -667,149 +767,13 @@ def register(bot: Bot):
         p, guild = store.project(category_id), i.guild
         store.set_project(category_id, archived=1)
         given = [guild.get_role(p[k]) for k in ("viewer_role", "member_role", "lead_role")]
-        for key in ("roles_ch", "plan_ch", "bug_ch", "talk_ch", "asset_ch"):
-            if (channel := bot.get_channel(p[key] or 0)) and all(given):
+        ids = [p[k] for k in ("roles_ch", "plan_ch", "bug_ch", "talk_ch", "asset_ch")] + [store.place(category_id, k) for k in ("meet", "test")]
+        for channel_id in ids:
+            if (channel := bot.get_channel(channel_id or 0)) and all(given):
                 await channel.edit(overwrites=overwrites(guild, guild.me, *given)["look"])
         await say(i, "保管しました。ファイルは残っています。")
 
     tree.add_command(group)
-
-    @tree.command(name="invite", description="この企画に人を追加する")
-    @app_commands.guild_only()
-    @app_commands.describe(user="追加する人", view_only="見るだけにする")
-    async def invite(i: discord.Interaction, user: discord.Member, view_only: bool = False):
-        category_id = here(i)
-        if user.bot:
-            raise Refuse("ボットは追加できません。")
-        p = store.project(category_id)
-        # まとめ役が決まるまでは、企画を作った人たちで集められるようにする
-        if p["confirmed"] or not bot.is_member(i.user, p):
-            bot.need_lead(i.user, category_id)
-        common = int(store.meta("member_role") or 0)
-        if common and not bot.has_role(user, common):
-            raise Refuse(f"{user.display_name} さんは、まだサーバーの参加を承認されていません。管理者が <#{store.meta('requests_ch')}> で承認してから追加してください。")
-        await i.response.defer()
-        await user.add_roles(i.guild.get_role(p["viewer_role" if view_only else "member_role"]))
-        if not view_only:
-            await roles.join(bot, category_id, user)
-            await roles.refresh(bot, category_id)
-        await i.followup.send(f"{user.mention} さんが参加しました。" + ("" if view_only else f"<#{p['roles_ch']}> で「自己申告」をお願いします。"),
-                              allowed_mentions=discord.AllowedMentions(users=[user]))
-
-    @tree.command(name="roles", description="役割分担を見直す")
-    @app_commands.guild_only()
-    async def roles_(i: discord.Interaction):
-        category_id = here(i)
-        await i.response.defer(ephemeral=True)
-        await roles.refresh(bot, category_id, repost=True)
-        await say(i, f"<#{store.project(category_id)['roles_ch']}> に出しました。")
-
-    @tree.command(name="decide", description="決定事項に記録する")
-    @app_commands.guild_only()
-    async def decide(i: discord.Interaction, text: app_commands.Range[str, 1, 500]):
-        category_id = here(i)
-        await i.response.defer()
-        await bot.space(category_id).decide(text, i.user.display_name)
-        await i.followup.send(f"📌 決定：{text}")
-        await bot.sync_docs(category_id)
-
-    @tree.command(name="github", description="自分のGitHubの名前を登録する")
-    @app_commands.guild_only()
-    async def github(i: discord.Interaction, name: app_commands.Range[str, 1, 39]):
-        name = name.strip().lstrip("@").removeprefix("https://github.com/")
-        if not re.fullmatch(r"[A-Za-z0-9-]+", name):
-            raise Refuse("GitHubのユーザー名を、半角で書いてください。")
-        if (other := store.user_of(name)) and other != i.user.id:
-            raise Refuse("その名前は、ほかの人が登録しています。")
-        store.run("REPLACE INTO accounts VALUES(?,?)", i.user.id, name)
-        store.run("UPDATE issues SET assignee_id=? WHERE assignee_login=? COLLATE NOCASE", i.user.id, name)
-        await say(i, f"`{name}` を登録しました。")
-
-    @tree.command(name="status", description="Issue、PR、ブランチの状況を見る")
-    @app_commands.guild_only()
-    async def status(i: discord.Interaction):
-        await i.response.send_message(embed=tracker.board_embed(store, bot.need_repo(here(i))), ephemeral=True)
-
-    @tree.command(name="report", description="この1週間の進み具合をClaudeがまとめる")
-    @app_commands.guild_only()
-    async def report(i: discord.Interaction):
-        category_id = here(i)
-        bot.need_repo(category_id)
-        await i.response.defer(thinking=True)
-        await i.followup.send(cut(await tracker.report(bot, category_id), 1900))
-
-    @tree.command(name="use", description="同時に編集できないファイルを「使用中」にする")
-    @app_commands.guild_only()
-    @app_commands.describe(path="例: Assets/Scenes/Title.unity")
-    async def use(i: discord.Interaction, path: app_commands.Range[str, 1, 200]):
-        category_id = here(i)
-        await i.response.defer()
-        changed = await tracker.use_file(bot, category_id, i.user, path)
-        await i.followup.send(f"🔒 {i.user.display_name} さんが `{path}` を使用中にしました。終わったら `/done` で外してください。"
-                              + (f"\n⚠️ 作業中のブランチでも変わっています: {'、'.join(changed)}" if changed else ""))
-
-    @tree.command(name="done", description="「使用中」を外す")
-    @app_commands.guild_only()
-    async def done(i: discord.Interaction, path: app_commands.Range[str, 1, 200]):
-        category_id = here(i)
-        await i.response.defer()
-        await tracker.free_file(bot, category_id, i.user, path)
-        await i.followup.send(f"🔓 `{path}` が空きました。")
-
-    @done.autocomplete("path")
-    async def in_use(i, current: str):
-        p = bot.project_of(i.channel)
-        rows = store.all("SELECT path FROM uses WHERE category_id=?", p["category_id"]) if p else []
-        return [app_commands.Choice(name=r["path"][-100:], value=r["path"]) for r in rows if current in r["path"] and len(r["path"]) <= 100][:25]
-
-    release = app_commands.Group(name="release", description="公開予定（仮公開、展示会、マスターアップなど）", guild_only=True)
-
-    async def planned(i, current: str):
-        p = bot.project_of(i.channel)
-        names = [r["name"] for r in tracker.releases(store, p["category_id"])] if p else []
-        return [app_commands.Choice(name=n, value=n) for n in names if current in n and len(n) <= 100][:25]
-
-    @release.command(name="set", description="公開予定を登録する。同じ名前なら日付を変える")
-    @app_commands.describe(name="例: 仮公開、展示会、マスターアップ", day="例: 2027-02-10")
-    @app_commands.autocomplete(name=planned)
-    async def release_set(i: discord.Interaction, name: app_commands.Range[str, 1, 50], day: str):
-        category_id = here(i, bot.need_lead)
-        await i.response.defer()
-        await tracker.save_release(bot, category_id, name, day.strip())
-        await i.followup.send(f"🚩 **{name}** を **{day.strip()}** に設定しました。Issueは `/release mark` でひも付けられます。")
-
-    @release.command(name="mark", description="Issueを公開予定にひも付ける。名前を空にすると外す")
-    @app_commands.autocomplete(name=planned)
-    async def release_mark(i: discord.Interaction, number: int, name: str | None = None):
-        category_id = here(i)
-        await i.response.defer()
-        await tracker.mark_release(bot, category_id, number, name)
-        await i.followup.send(f"🚩 #{number} を **{name}** に向けたものにしました。" if name else f"🚩 #{number} を公開予定から外しました。")
-
-    @release.command(name="done", description="終わった公開予定を片付ける")
-    @app_commands.autocomplete(name=planned)
-    async def release_done(i: discord.Interaction, name: str):
-        category_id = here(i, bot.need_lead)
-        await i.response.defer()
-        left = await tracker.finish_release(bot, category_id, name)
-        text = f"🎉 **{name}** を終わりにしました。おつかれさまでした！"
-        if left:
-            text += f"\n残っているIssueが{len(left)}件あります。必要なら、次の予定に `/release mark` で移してください。\n" + "\n".join(f"- {tracker.link(r, 50)}" for r in left[:10])
-        await i.followup.send(cut(text, 1900))
-
-    @release.command(name="list", description="公開予定をすべて見る")
-    async def release_list(i: discord.Interaction):
-        lines = tracker.release_lines(store, bot.need_repo(here(i))["category_id"])
-        await say(i, "\n".join(f"🚩 {x}" for x in lines) or "まだ公開予定がありません。まとめ役が `/release set` で登録できます。")
-    tree.add_command(release)
-
-    asset = app_commands.Group(name="asset", description="素材（絵・音・3D）", guild_only=True)
-
-    @asset.command(name="check", description="公開の前に、素材の利用条件や取り込みの漏れを確かめる")
-    async def asset_check(i: discord.Interaction):
-        found = assets.problems(store, here(i))
-        await say(i, cut("🎨 **確かめてほしい素材**\n" + "\n".join(f"- {x}" for x in found), 1900) if found else "🎨 漏れは見つかりませんでした。")
-    tree.add_command(asset)
 
     @tree.error
     async def on_error(i: discord.Interaction, error):

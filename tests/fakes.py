@@ -24,7 +24,9 @@ class Msg:
         self.id, self.box, self.content, self.kw = next(IDS), box, content or "", kw
         self.author, self.attachments, self.mentions = author, [], []
         self.type, self.clean_content, self.guild, self.channel = discord.MessageType.default, self.content, box.guild, box
-        self.pin = AsyncMock()
+        self.pin, self.reactions, self.jump_url = AsyncMock(), [], f"https://discord.com/channels/1/{box.id}/{self.id}"
+
+    async def add_reaction(self, emoji): self.reactions.append(emoji)
 
     async def edit(self, **kw):
         self.content = kw.get("content", self.content)
@@ -217,6 +219,7 @@ class FakeGitHub:
     def __init__(self):
         self.items, self.prs, self.notes, self.tree, self.files = {}, {}, [], {}, None
         self.goals, self.made, self.repo_error, self.renamed = {}, [], None, None
+        self.published = []
         self.private, self.count, self.ci_result = True, itertools.count(1), "success"
 
     def new_issue(self, title, body="", labels=(), milestone=None):
@@ -285,6 +288,8 @@ class FakeGitHub:
 
     async def close_milestone(self, repo, number): self.goals[number]["state"] = "closed"
     async def pulls(self, repo): return list(reversed(self.prs.values()))
+    async def releases(self, repo): return self.published
+    async def release_file(self, repo, asset_id): return b"game"
     async def pull(self, repo, n): return self.prs[n]
     async def diff(self, repo, n): return "+x"
     async def ci(self, repo, sha): return self.ci_result

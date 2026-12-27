@@ -10,7 +10,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt "numpy>=2,<3"
       - run: python -W ignore -m unittest discover -s tests -t .
       - run: docker build -t kikaku-room .
       - run: docker run --rm kikaku-room python -c "import app.bot, app.check"
@@ -27,3 +27,37 @@ jobs:
           test "$(docker run --rm -v kikaku-room-data:/data kikaku-room sh -c 'cat /data/x; ls /data | grep -c y')" = "$(printf 'before\n0')"
           docker run --rm -v kikaku-room-data:/data kikaku-room sh -c 'touch /data/projects-test'
           room status
+          test "$(stat -c %a backups)" = 2770
+      - name: ボットの利用者で自動バックアップを作り、戻せる
+        run: |
+          docker compose run --rm --no-deps -T bot python - <<'PY'
+          from pathlib import Path
+          from app.store import Store
+          from app.upkeep import save
+          Store("/data/room.db").meta("x", "auto")
+          print(save(Path("/data"), Path("/backups")))
+          PY
+          docker run --rm -u root -v kikaku-room-data:/data kikaku-room rm /data/room.db
+          echo はい | room restore "$(find backups -name 'auto-*.tgz')"
+          test "$(docker compose run --rm --no-deps -T bot python -c 'from app.store import Store; print(Store("/data/room.db").meta("x"))')" = auto
+      - name: 録音係と文字起こし係
+        run: |
+          docker compose --profile voice build
+          docker run --rm kikaku-room-recorder node --check index.mjs
+          (cd voice/recorder && npm ci && npm test)
+          docker compose run --rm --no-deps -T bot python - <<'PY'
+          from pathlib import Path
+          home = Path("/voice/rec-1")
+          home.mkdir()
+          (home / "000000000-7.pcm").write_bytes(b"\x00\x10\x00\xf0" * 16000)
+          (home / "done").touch()
+          PY
+          docker compose --profile voice run --rm --no-deps -T -e VOICE_MODEL=tiny transcriber python - <<'PY'
+          from faster_whisper import WhisperModel
+          from transcribe import Path, waiting, work
+          model = WhisperModel("tiny", device="auto", compute_type="int8", download_root="/models")
+          folder, = waiting(Path("/voice"))
+          work(folder, model)
+          assert (folder / "transcript.json").exists() and not list(folder.glob("*.pcm"))
+          print((folder / "transcript.json").read_text())
+          PY

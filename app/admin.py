@@ -241,6 +241,9 @@ def register(bot) -> None:
             return await refuse(i)
         await i.response.defer(ephemeral=True)
         await server.prepare(bot, i.guild, i.user, again=True)
+        for p in bot.store.projects():   # あとから増えたチャンネルも足す
+            if p["confirmed"] and not p["archived"]:
+                await bot.open_channels(i.guild, p["category_id"])
         ids = {k: bot.store.meta(k) for k in ("settings_ch", "welcome_ch", "admin_role", "member_role")}
         await i.followup.send(f"共通のチャンネルとロールを確かめ、足りないものを作りました → <#{ids['welcome_ch']}>、<#{ids['settings_ch']}>\n"
                               f"管理者を増やすときは、サーバーの設定で <@&{ids['admin_role']}> のロールを付けてください。", ephemeral=True, allowed_mentions=QUIET)

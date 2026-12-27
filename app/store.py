@@ -39,6 +39,28 @@ CREATE TABLE IF NOT EXISTS assets(
   url TEXT, status TEXT DEFAULT '制作中', version_id INTEGER, pr INTEGER, paths TEXT);
 CREATE TABLE IF NOT EXISTS asset_versions(
   id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, no INTEGER, message_id INTEGER UNIQUE, user_id INTEGER, link TEXT);
+CREATE TABLE IF NOT EXISTS places(category_id INTEGER, key TEXT, channel_id INTEGER, panel_msg INTEGER, PRIMARY KEY(category_id, key));
+CREATE TABLE IF NOT EXISTS rooms(
+  thread_id INTEGER PRIMARY KEY, category_id INTEGER, kind TEXT, title TEXT, at INTEGER, status TEXT DEFAULT 'open', host_id INTEGER,
+  card_id INTEGER, head_id INTEGER, stage INTEGER DEFAULT 0, link TEXT DEFAULT '', transcript TEXT DEFAULT '', made_at INTEGER);
+CREATE TABLE IF NOT EXISTS notes(
+  id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, kind TEXT, text TEXT, user_id INTEGER, name TEXT DEFAULT '',
+  due TEXT, done INTEGER DEFAULT 0, message_id INTEGER, UNIQUE(message_id, kind));
+CREATE TABLE IF NOT EXISTS rsvps(thread_id INTEGER, user_id INTEGER, answer TEXT, PRIMARY KEY(thread_id, user_id));
+CREATE TABLE IF NOT EXISTS regular(category_id INTEGER PRIMARY KEY, title TEXT, next_at INTEGER, weeks INTEGER);
+CREATE TABLE IF NOT EXISTS polls(
+  id INTEGER PRIMARY KEY, category_id INTEGER, channel_id INTEGER, message_id INTEGER, kind TEXT, question TEXT, options TEXT,
+  author_id INTEGER, closes_at INTEGER, done INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS votes(poll_id INTEGER, user_id INTEGER, picks TEXT, PRIMARY KEY(poll_id, user_id));
+CREATE TABLE IF NOT EXISTS ideas(message_id INTEGER PRIMARY KEY, thread_id INTEGER, user_id INTEGER, text TEXT, offered INTEGER DEFAULT 0, category_id INTEGER);
+CREATE TABLE IF NOT EXISTS likes(message_id INTEGER, user_id INTEGER, PRIMARY KEY(message_id, user_id));
+CREATE TABLE IF NOT EXISTS shelf(message_id INTEGER PRIMARY KEY, text TEXT, tags TEXT, user_id INTEGER);
+CREATE TABLE IF NOT EXISTS ads(message_id INTEGER PRIMARY KEY, thread_id INTEGER, user_id INTEGER, text TEXT, until TEXT, done INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS deadlines(id INTEGER PRIMARY KEY, name TEXT, day TEXT, note TEXT, user_id INTEGER, told INTEGER DEFAULT 99);
+CREATE TABLE IF NOT EXISTS away(user_id INTEGER PRIMARY KEY, name TEXT, until TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS night(category_id INTEGER, user_id INTEGER, url TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS recs(
+  id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, voice_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'consent', people TEXT DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS joins(user_id INTEGER PRIMARY KEY, name TEXT, status TEXT DEFAULT '承認待ち', note TEXT DEFAULT '', msg_id INTEGER);
 CREATE TABLE IF NOT EXISTS docs(
   category_id INTEGER, path TEXT, hash TEXT, head_msg INTEGER, thread_id INTEGER,
@@ -108,6 +130,19 @@ class Store:
             self.run("REPLACE INTO meta VALUES(?,?)", key, str(value))
         row = self.one("SELECT value FROM meta WHERE key=?", key)
         return row["value"] if row else None
+
+    def place(self, category_id, key: str) -> int:
+        """あとから増えたチャンネルのID。企画なしは category_id=0。"""
+        row = self.one("SELECT channel_id FROM places WHERE category_id=? AND key=?", category_id, key)
+        return row["channel_id"] or 0 if row else 0
+
+    def set_place(self, category_id, key: str, channel_id: int) -> None:
+        self.run("REPLACE INTO places(category_id, key, channel_id) VALUES(?,?,?)", category_id, key, channel_id)
+
+    def insert(self, table: str, **values) -> int | None:
+        """追加した行の番号。もうあれば None。列名はプログラムの中で決めたものだけを渡すこと。"""
+        made = self.run(f"INSERT OR IGNORE INTO {table}({', '.join(values)}) VALUES({', '.join('?' * len(values))})", *values.values())
+        return made.lastrowid if made.rowcount == 1 else None
 
     # 費用
     @staticmethod

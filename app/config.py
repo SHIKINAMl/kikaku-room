@@ -12,6 +12,13 @@ def _number(name: str, default, kind):
         raise SystemExit(f"設定 {name} は数字で書いてください（今の値: {value}）。") from None
 
 
+def _url(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if value and not value.startswith("https://"):
+        raise SystemExit(f"設定 {name} は https:// から始まるURLで書いてください。")
+    return value
+
+
 @dataclass(frozen=True)
 class Config:
     discord_token: str
@@ -25,6 +32,9 @@ class Config:
     monthly_limit: float = 10.0      # 企画ごとの月の上限（ドル）
     turn_limit: float = 0.5          # 1回の上限（ドル）
     wait_minutes: int = 60           # 質問の返事を待つ時間
+    backup_dir: Path | None = None   # 自動バックアップの保存先。なければ保存しない
+    heartbeat_url: str = ""          # 止まったことを外から知らせるサービスのURL（任意）
+    voice_dir: Path | None = None    # 録音と文字起こし。使わないなら None
     ai: bool = True                  # APIキーがなければ False。Claude以外の機能だけで動く
 
 
@@ -43,9 +53,13 @@ def load() -> Config:
         monthly_limit=_number("MONTHLY_LIMIT_USD", Config.monthly_limit, float),
         turn_limit=_number("TURN_LIMIT_USD", Config.turn_limit, float),
         wait_minutes=_number("WAIT_MINUTES", Config.wait_minutes, int),
+        backup_dir=Path(os.environ["BACKUP_DIR"]) if os.environ.get("BACKUP_DIR", "").strip() else None,
+        heartbeat_url=_url("HEARTBEAT_URL"),
+        voice_dir=Path(os.environ.get("VOICE_DIR") or "/voice") if os.environ.get("VOICE", "").strip().lower() == "on" else None,
         ai=bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
     )
     # Claudeを動かすプログラムに、DiscordとGitHubの鍵を引き継がせない
     os.environ.pop("DISCORD_TOKEN", None)
     os.environ.pop("GITHUB_TOKEN", None)
+    os.environ.pop("HEARTBEAT_URL", None)
     return config

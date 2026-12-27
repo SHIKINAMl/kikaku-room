@@ -39,6 +39,10 @@ SPECS = {
                       choices={k: v[0] for k, v in KINDS.items()}, admin=True, common_only=True),
     "repo_lfs": Spec("新しいリポジトリのGit LFS", "絵・音・3Dを専用の保管場所に置く。全員の手元にGit LFSが必要", default="off", choices=LFS,
                      admin=True, common_only=True),
+    "quiet_from": Spec("静かな時間の始まり", "この時刻から、ボットの通知を鳴らさない（日本時間）。終わりと同じ数字にすると使わない", number=(0, 23), default="0"),
+    "quiet_to": Spec("静かな時間の終わり", "この時刻に、夜の間の連絡をまとめて知らせる", number=(0, 23), default="7"),
+    "idea_likes": Spec("アイデアを企画に進める反応の数", "#アイデア箱 で、投稿した人以外の何人が反応したら声をかけるか", number=(1, 50), default="3", common_only=True),
+    "backup_hour": Spec("自動バックアップの時刻", "毎日この時刻を過ぎたら保存する（日本時間）", number=(0, 23), default="4", admin=True, common_only=True),
     "asset_root": Spec("素材を置くフォルダ", "リポジトリの中の場所。例: Assets/Art", default="assets"),
     "wait_minutes": Spec("返事を待つ時間（分）", "Claudeの質問に返事がないとき、締め切るまでの時間", number=(1, 1440)),
     "join": Spec("メンバーになる方法", "共通のチャンネルが見える「メンバー」のロールの付け方", default="approve", common_only=True,
@@ -48,7 +52,7 @@ SPECS = {
     "total_limit": Spec("全体の月の上限（ドル）", "すべての企画を合わせて1か月に使える費用", number=(0, 10000),
                         admin=True, common_only=True),
 }
-WHOLE = {"wip", "stale_days", "digest_hour", "wait_minutes"}
+WHOLE = {"wip", "stale_days", "digest_hour", "wait_minutes", "quiet_from", "quiet_to", "idea_likes", "backup_hour"}
 
 
 def clean(key: str, value: str) -> str:

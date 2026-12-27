@@ -45,17 +45,41 @@ def who(store, login) -> str:
     return f"<@{user}>" if user else (login or "不明")
 
 
+def quiet(bot, category_id) -> bool:
+    """今が静かな時間か。"""
+    start, end = (int(bot.settings.number(category_id, k)) for k in ("quiet_from", "quiet_to"))
+    hour = datetime.now(JST).hour
+    return start <= hour < end if start <= end else hour >= start or hour < end
+
+
+def is_away(store, user_id) -> bool:
+    return bool(user_id) and store.one("SELECT 1 FROM away WHERE user_id=? AND until>=?", user_id, str(datetime.now(JST).date())) is not None
+
+
+async def post(bot, category_id, channel, text: str, view, ping: bool) -> None:
+    """静かな時間は、音を鳴らさずに出す。本人への連絡は、朝にもう一度まとめて知らせる。"""
+    night = quiet(bot, category_id)
+    message = await channel.send(text[:2000], allowed_mentions=PING if ping else QUIET, suppress_embeds=True, silent=night, **({"view": view} if view else {}))
+    if night and ping:
+        line = cut(re.sub(r"<@!?\d+>|\*\*|\s+", " ", text.split("\n")[0]).strip(), 100)
+        for user in dict.fromkeys(re.findall(r"<@(\d+)>", text[:2000])):
+            bot.store.insert("night", category_id=category_id, user_id=int(user), url=message.jump_url, text=line)
+
+
 async def feed(bot, category_id, text: str, view=None, ping=False) -> None:
     channel = bot.get_channel(bot.store.project(category_id)["progress_ch"] or 0)
     if channel:
-        await channel.send(text[:2000], allowed_mentions=PING if ping else QUIET, suppress_embeds=True, **({"view": view} if view else {}))
+        await post(bot, category_id, channel, text, view, ping)
 
 
 async def thread_of(bot, row):
-    if not row or not row["thread_id"]:
-        return None
+    return await open_channel(bot, row["thread_id"]) if row and row["thread_id"] else None
+
+
+async def open_channel(bot, channel_id):
+    """閉じたスレッドは開き直して返す。消されていれば None。"""
     try:
-        thread = bot.get_channel(row["thread_id"]) or await bot.fetch_channel(row["thread_id"])
+        thread = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
         if getattr(thread, "archived", False):
             await thread.edit(archived=False)
         return thread
@@ -66,7 +90,7 @@ async def thread_of(bot, row):
 async def tell(bot, row, text: str, view=None, ping=False) -> None:
     """元の話し合いのスレッドへ。なければ #進捗 へ。"""
     if thread := await thread_of(bot, row):
-        await thread.send(text[:2000], allowed_mentions=PING if ping else QUIET, suppress_embeds=True, **({"view": view} if view else {}))
+        await post(bot, row["category_id"], thread, text, view, ping)
     else:
         await feed(bot, row["category_id"], f"{link(row)}\n{text}", view, ping)
 
@@ -89,7 +113,7 @@ async def card(bot, row, role: str = "") -> None:
     if names:
         text += f"\n担当の候補: {'、'.join(names)}（{role}）"
     view = buttons(Act("claim", c, n, "自分がやる", GREEN), Act("area", c, n, "触る場所を変える"),
-                   Act("checker", c, n, "確認役になる"), Act("release", c, n, "手放す"))
+                   Act("checker", c, n, "確認役になる"), Act("release", c, n, "手放す"), Act("rel_mark", c, n, "公開予定"))
     await tell(bot, row, text, view)
     if row["thread_id"]:
         await feed(bot, c, f"📌 新しいIssue {link(row)}　<#{row['thread_id']}>")
@@ -185,7 +209,7 @@ async def claim(bot, i, category_id, number):
         await tell(bot, row, f"🙋 {i.user.display_name} さんが担当します。触る場所: {'、'.join(areas) or '未記入'}")
         await warn_overlaps(bot, row)
         await board(bot, category_id)
-        hint = "" if login else "\n`/github` で自分のGitHubの名前を登録すると、GitHubの担当者にも自動で入ります。"
+        hint = "" if login else "\n#掲示板 の「GitHubの名前を登録」で登録すると、GitHubの担当者にも自動で入ります。"
         await say(i, f"担当になりました。手元では `/start-task {number}` で始められます。{note}{hint}")
     await i.response.send_modal(Modal("担当になる", [field(
         "触る場所（、で区切る）", "、".join(areas_of(row["areas"])), required=False, limit=500, hint="例: Assets/Scripts/Player、タイトル画面")], done))
@@ -323,7 +347,7 @@ async def on_issue(bot, c, data, quiet, by_pr=False) -> None:
         add_issue(store, c, data)
         if not quiet and data["state"] == "open":
             row = store.issue(c, n)
-            await feed(bot, c, f"📌 新しいIssue {link(row)}", buttons(Act("claim", c, n, "自分がやる", GREEN)))
+            await feed(bot, c, f"📌 新しいIssue {link(row)}", buttons(Act("claim", c, n, "自分がやる", GREEN), Act("rel_mark", c, n, "公開予定")))
         return
     store.set_issue(c, n, title=data["title"], release=(data.get("milestone") or {}).get("title"))
     logins = [a["login"] for a in data["assignees"]]
@@ -497,6 +521,8 @@ async def nudge(bot, category_id) -> None:
     """動きのない担当を確かめ、返事がなければ募集中に戻す。"""
     limit = int(bot.settings.number(category_id, "stale_days"))
     for row in bot.store.all("SELECT * FROM issues WHERE category_id=? AND state='open' AND status=?", category_id, WORKING):
+        if is_away(bot.store, row["assignee_id"]):
+            continue   # 休みの間は催促しない。戻ったときに日数を数え直す
         if row["nudged_at"] and row["nudged_at"] < now() - 2 * DAY:
             await release(bot, row, f"↩️ {owner(bot.store, row)} さんから返事がなかったので、募集中に戻しました。続ける場合はもう一度押してください。")
         elif not row["nudged_at"] and row["active_at"] < now() - limit * DAY:
@@ -545,11 +571,13 @@ async def follow_rename(bot, category_id) -> None:
 
 async def round_trip(bot, category_id, count: int) -> None:
     """1回分の見回り。重い確認は間を空ける。"""
+    from . import rooms   # 互いに使うため、ここで読み込む
     await poll(bot, category_id)
     if count % 5 == 0:
         await follow_rename(bot, category_id)
         await poll_branches(bot, category_id)
         await poll_releases(bot, category_id)
+        await rooms.releases(bot, category_id)
         try:
             await poll_ci(bot, category_id)
         except GitHubError as e:
@@ -679,7 +707,7 @@ async def save_release(bot, category_id, name: str, day: str) -> None:
     p, name = bot.need_repo(category_id), " ".join(name.split())
     old = bot.store.one("SELECT * FROM releases WHERE category_id=? AND name=?", category_id, name)
     if not old and len(releases(bot.store, category_id)) >= 20:
-        raise Refuse("公開予定は20件までです。終わったものを `/release done` で片付けてください。")
+        raise Refuse("公開予定は20件までです。終わったものを、#進捗 の「公開を終える」で片付けてください。")
     made = await bot.github.save_milestone(p["repo"], name, day, old["number"] if old else None)
     bot.store.run("REPLACE INTO releases VALUES(?,?,?,?,0)", category_id, name, day, made["number"])
     await board(bot, category_id)
@@ -688,7 +716,7 @@ async def save_release(bot, category_id, name: str, day: str) -> None:
 def need_release(store, category_id, name: str):
     row = store.one("SELECT * FROM releases WHERE category_id=? AND name=? AND done=0", category_id, name)
     if not row:
-        raise Refuse("その公開予定はありません。`/release set` で登録できます。")
+        raise Refuse("その公開予定はありません。#進捗 の「公開予定を足す・直す」で登録できます。")
     return row
 
 

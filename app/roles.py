@@ -68,12 +68,12 @@ def panel(bot, category_id) -> dict:
     return {"embed": embed, "view": view}
 
 
-async def refresh(bot, category_id, repost: bool = False) -> None:
+async def refresh(bot, category_id) -> None:
     p = bot.store.project(category_id)
     channel = bot.get_channel(p["roles_ch"])
     if not channel:
         return
-    if p["roles_msg"] and not repost:
+    if p["roles_msg"]:
         try:
             await channel.get_partial_message(p["roles_msg"]).edit(**panel(bot, category_id))
             return
@@ -81,6 +81,10 @@ async def refresh(bot, category_id, repost: bool = False) -> None:
             pass
     message = await channel.send(**panel(bot, category_id))
     bot.store.set_project(category_id, roles_msg=message.id)
+    try:
+        await message.pin()   # 流れても、ピン留めから開ける
+    except discord.HTTPException:
+        pass
 
 
 async def join(bot, category_id, user) -> None:
@@ -183,7 +187,7 @@ async def role_lead(bot, i, category_id, _):
         async def chosen(i, key=key, menu=menu, text=text):
             user = menu.values[0]
             if not bot.is_member(user, bot.store.project(category_id)):
-                raise Refuse("この企画のメンバーから選んでください。先に `/invite` で追加できます。")
+                raise Refuse("この企画のメンバーから選んでください。先に #企画 の「人を追加」で追加できます。")
             await i.response.defer(ephemeral=True)
             await join(bot, category_id, user)
             bot.store.set_project(category_id, **{key: user.id})
@@ -239,5 +243,5 @@ async def confirm(bot, i, category_id) -> None:
         await save(bot, i, category_id, "確定しました。分担表は #資料 にも載せました。")
     p = bot.store.project(category_id)
     if first and (channel := bot.get_channel(p["roles_ch"])):
-        await channel.send(f"🎉 分担が決まりました。<#{p['bug_ch']}>、<#{p['talk_ch']}>、<#{p['asset_ch']}>、<#{p['progress_ch']}> が使えます。\n"
+        await channel.send(f"🎉 分担が決まりました。<#{p['bug_ch']}>、<#{p['talk_ch']}>、<#{p['asset_ch']}>、<#{p['progress_ch']}>、<#{bot.store.place(category_id, 'meet')}>、<#{bot.store.place(category_id, 'test')}> が使えます。\n"
                            "交代や手伝いの募集は、このチャンネルでどうぞ。", allowed_mentions=QUIET)

@@ -3,16 +3,57 @@ services:
     build: .
     image: kikaku-room
     env_file: .env
+    environment:
+      BACKUP_DIR: /backups
     volumes:
       - data:/data
+      - voice:/voice
+      - ./backups:/backups
     init: true
     restart: unless-stopped
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 2g
     pids_limit: 512
-    logging:
+    logging: &log
       options: {max-size: "10m", max-file: "3"}
+
+  # ここから下は、会議の録音と文字起こし。「room voice on」のときだけ動く
+  recorder:
+    profiles: [voice]
+    build: voice/recorder
+    image: kikaku-room-recorder
+    environment:
+      DISCORD_TOKEN: ${DISCORD_TOKEN:-}
+    volumes:
+      - voice:/voice
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    logging: *log
+  transcriber:
+    profiles: [voice]
+    build: voice/transcriber
+    image: kikaku-room-transcriber
+    environment:
+      VOICE_MODEL: ${VOICE_MODEL:-small}
+      VOICE_HOURS: ${VOICE_HOURS:-}
+    volumes:
+      - voice:/voice
+      - models:/models
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${VOICE_MEMORY:-4g}
+    cpu_shares: 128   # ボットの動きを優先する
+    logging: *log
 volumes:
   data:
     name: kikaku-room-data
+  voice:
+    name: kikaku-room-voice
+  models:
+    name: kikaku-room-models

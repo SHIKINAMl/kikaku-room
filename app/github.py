@@ -174,6 +174,20 @@ class GitHub:
     async def close_milestone(self, repo, number):
         return await self.request("PATCH", f"/repos/{repo}/milestones/{number}", body={"state": "closed"})
 
+    async def releases(self, repo):
+        return await self.request("GET", f"/repos/{repo}/releases", params={"per_page": 10})
+
+    async def release_file(self, repo, asset_id) -> bytes:
+        """リリースに付いているファイルを受け取る。"""
+        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/octet-stream", "User-Agent": "kikaku-room"}
+        try:
+            async with self.session.get(f"{API}/repos/{repo}/releases/assets/{asset_id}", headers=headers, timeout=aiohttp.ClientTimeout(total=300)) as r:
+                if r.status != 200:
+                    raise GitHubError(r.status)
+                return await r.read()
+        except (aiohttp.ClientError, TimeoutError):
+            raise GitHubError(0) from None
+
     # PR
     async def pulls(self, repo):
         return await self.request("GET", f"/repos/{repo}/pulls",

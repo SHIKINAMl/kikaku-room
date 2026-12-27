@@ -72,6 +72,14 @@ def buttons(*items: discord.ui.Item) -> discord.ui.View:
     return view
 
 
+async def react(message, emoji: str) -> None:
+    """受け取った印。付けられなくても、処理は続ける。"""
+    try:
+        await message.add_reaction(emoji)
+    except discord.HTTPException as e:
+        log.info("リアクションを付けられません: %s", e)
+
+
 GREEN, BLUE, RED = discord.ButtonStyle.success, discord.ButtonStyle.primary, discord.ButtonStyle.danger
 
 
@@ -111,6 +119,20 @@ def field(label, default="", *, long=False, required=True, limit=4000, hint=""):
     return discord.ui.TextInput(label=label[:45], default=default[:limit] or None, required=required, max_length=limit,
                                 placeholder=hint[:100] or None,
                                 style=discord.TextStyle.paragraph if long else discord.TextStyle.short)
+
+
+def pick_one(placeholder: str, options: dict, done, many: bool = False) -> SafeView:
+    """{値: 表示} から選ぶ画面。done(interaction, 選んだ値) を呼ぶ。many なら値の一覧を渡す。"""
+    options = dict(list(options.items())[:25])
+    menu = discord.ui.Select(placeholder=placeholder[:150], max_values=len(options) if many else 1,
+                             options=[discord.SelectOption(label=str(v)[:100] or "-", value=str(k)) for k, v in options.items()])
+
+    async def chosen(i):
+        await done(i, menu.values if many else menu.values[0])
+    menu.callback = chosen
+    view = SafeView()
+    view.add_item(menu)
+    return view
 
 
 # ---- Claudeからの質問 ----

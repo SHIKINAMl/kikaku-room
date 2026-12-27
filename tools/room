@@ -21,6 +21,13 @@ need_docker() {
 compose() { "${DOCKER[@]}" compose "$@"; }
 running() { [ -n "$(compose ps -q --status running bot 2>/dev/null)" ]; }
 
+# ボット（番号1000の利用者）と自分の両方が、backups を読み書きできるようにする
+prepare_backups() {
+  mkdir -p backups
+  "${DOCKER[@]}" run --rm -u root --entrypoint sh -v "$PWD/backups:/backup" "$IMAGE" \
+    -c "chown 1000:$(id -g) /backup && chmod 2770 /backup"
+}
+
 # .env の1行を書き換える。値は画面にもコマンドの履歴にも出さない
 set_value() {
   local key=$1 value=$2 tmp
@@ -52,6 +59,7 @@ cmd_config() {
   read -rp "企画のリポジトリを作るOrganizationの名前（使わないならEnter${org:+。今は $org}）: " value
   value=$(printf '%s' "$value" | tr -d '[:space:]')
   if [ -n "$value" ]; then set_value GITHUB_ORG "$value"; fi
+  ask_value HEARTBEAT_URL "止まったことを知らせるサービスのURL（使わないならEnter）"
   echo "✅ .env に保存しました。"
 }
 
@@ -65,7 +73,9 @@ cmd_check() {
 cmd_start() {
   [ -f .env ] || die "先に「room config」で鍵を設定してください。"
   need_docker
-  compose up -d --build
+  compose build
+  prepare_backups
+  compose up -d
   echo "✅ 起動しました。記録は「room logs」で見られます。"
 }
 
@@ -81,19 +91,19 @@ cmd_status() {
   fi
   df -h --output=avail . | tail -1 | xargs -I{} echo "ディスクの空き: {}"
   local last
-  last=$(find backups -name '*.tgz' 2>/dev/null | sort | tail -1)
+  last=$(find backups -name '*.tgz' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
   echo "最後のバックアップ: ${last:-なし}"
+  if voice_on; then echo "録音と文字起こし: オン"; else echo "録音と文字起こし: オフ"; fi
 }
 
-cmd_logs() { need_docker; compose logs --tail 60 "$@" bot; }
+cmd_logs() { need_docker; compose logs --tail 60 "$@"; }
 
 cmd_backup() {
   need_docker
   "${DOCKER[@]}" volume inspect "$VOLUME" >/dev/null 2>&1 || die "まだデータがありません。"
   local name was=no
   name="room-$(date +%Y%m%d-%H%M%S).tgz"
-  mkdir -p backups
-  chmod 700 backups
+  prepare_backups
   # 書き込みの途中を写さないように、少しだけ止める
   if running; then was=yes; compose stop -t 20 >/dev/null 2>&1; fi
   local ok=yes
@@ -106,6 +116,30 @@ cmd_backup() {
   find backups -name 'room-*.tgz' | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm --
   echo "✅ backups/$name に保存しました。"
   echo "   会話や企画の中身が入っています。別のPCやUSBメモリにも写し、公開の場所には置かないでください。"
+}
+
+voice_on() { grep -qx 'VOICE=on' .env 2>/dev/null; }
+
+cmd_voice() {
+  [ -f .env ] || die "先に「room config」で鍵を設定してください。"
+  need_docker
+  case "${1:-}" in
+    on)
+      local memory
+      memory=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
+      if [ "$memory" -lt 5 ]; then echo "⚠️  メモリが約${memory}GBしかありません。文字起こしの間、PCがとても重くなるかもしれません。"; fi
+      set_value VOICE on
+      set_value COMPOSE_PROFILES voice
+      cmd_start
+      echo "   会議のスレッドに「録音する」が出ます（新しく作った会議から）。初めての文字起こしでは、部品の受け取りに時間がかかります。" ;;
+    off)
+      set_value VOICE off
+      set_value COMPOSE_PROFILES ""
+      compose --profile voice rm -sf recorder transcriber >/dev/null
+      cmd_start
+      echo "   録音と文字起こしを止めました。" ;;
+    *) die "使い方: room voice on または room voice off" ;;
+  esac
 }
 
 cmd_restore() {
@@ -167,9 +201,10 @@ cmd_help() {
   stop        止める
   status      動いているか、メモリ、最後のバックアップを見る
   logs        記録を見る（logs -f で見続ける。やめるときは Ctrl+C）
-  backup      データを保存する
+  backup      データを今すぐ保存する（毎日の自動バックアップとは別）
   restore     保存したデータに戻す
   update      バックアップしてから、新しい版にする
+  voice       会議の録音と文字起こしを使う・止める（voice on / voice off）
   autostart   WSLで、Windowsと一緒に動くようにする（autostart off でやめる）
 HELP
 }
@@ -177,6 +212,6 @@ HELP
 name=${1:-help}
 shift || true
 case "$name" in
-  config|check|start|stop|status|logs|backup|restore|update|autostart|help) "cmd_$name" "$@" ;;
+  config|check|start|stop|status|logs|backup|restore|update|voice|autostart|help) "cmd_$name" "$@" ;;
   *) cmd_help; exit 1 ;;
 esac

@@ -10,6 +10,7 @@ from datetime import timedelta
 import discord
 from discord import app_commands
 
+from . import desk
 from .store import now
 from .text import cut
 from .ui import GREEN, QUIET, RED, Act, Modal, Refuse, SafeView, buttons, field, on, say
@@ -23,15 +24,19 @@ TEXT = """# {server}へようこそ
 ここは、企画の相談から開発、素材づくりまでを進める場所です。
 
 **はじめに**
-1. 参加する企画のメンバーに `/invite` で追加してもらう
+1. 参加したい企画の人に「追加して」と伝える
 2. #役割分担 で「自己申告」を書く
-3. GitHubを使う人は `/github 自分の名前` で登録する
+3. GitHubを使う人は、#掲示板 の「GitHubの名前を登録」を押す
+
+コマンドを覚える必要はありません。各チャンネルのボタンから使えます。
 
 **困ったとき、思いついたとき**
 - 不具合を見つけた → #バグ報告
 - 提案や仕様の相談 → #議論
 - 絵・音・3Dの依頼と提出 → #素材
-- 今の状況を知りたい → #進捗
+- 今の状況や自分の予定を知りたい → #進捗、#掲示板
+- 会議の日時と議事録 → #会議
+- 企画にする前の思いつき → #アイデア箱
 
 **お願い**
 - 作業を始める前に「自分がやる」を押す
@@ -72,6 +77,7 @@ async def prepare(bot, guild, owner=None, again: bool = False) -> None:
             "read": {**hidden, member: O(**see), manager: O(**see)},                        # メンバーが読める
             "news": {**hidden, member: O(**see), manager: O(**talk)},                       # 管理者が書き、メンバーが読む
             "talk": {**hidden, member: O(**talk), manager: O(**talk)},                      # メンバーが書ける
+            "panel": {**hidden, member: O(**{**talk, "send_messages": False, "create_public_threads": False}), manager: O(**talk)},   # ボタンとスレッドだけ使う
             "voice": {guild.default_role: O(view_channel=False), guild.me: O(view_channel=True), member: O(view_channel=True), manager: O(view_channel=True)},
             "admin": {**hidden, manager: O(**see)},                                         # 管理者だけが見える
         }
@@ -89,8 +95,16 @@ async def prepare(bot, guild, owner=None, again: bool = False) -> None:
         for key, name, topic, kind in (("news_ch", "お知らせ", "全員に伝えたいこと（管理者が書き込みます）", "news"),
                                        ("lounge_ch", "雑談", "企画に関係なく、自由に話す場所", "talk"),
                                        ("help_ch", "質問", "使い方や困ったことを聞く場所", "talk"),
+                                       ("board", "掲示板", "募集、締め切り、休み、自分の予定。ボタンから使ってください。", "panel"),
+                                       ("idea", "アイデア箱", "思いつきを1行でどうぞ", "talk"),
+                                       ("shelf", "参考資料", "リンクや作品を、#タグ を付けて残す場所", "talk"),
                                        ("shared_ch", "共通資料", "全企画に共通のルールとスキル（閲覧専用）", "read")):
-            await have(key, lambda: common.create_text_channel(name, topic=topic, overwrites=rules[kind]))
+            if key in desk.PLACES:
+                if not bot.get_channel(store.place(0, key)):
+                    store.set_place(0, key, (await common.create_text_channel(name, topic=topic, overwrites=rules[kind])).id)
+                await desk.put(bot, 0, key)
+            else:
+                await have(key, lambda: common.create_text_channel(name, topic=topic, overwrites=rules[kind]))
         await have("voice_ch", lambda: common.create_voice_channel("作業通話", overwrites=rules["voice"]))
         private = await have("admin_category", lambda: guild.create_category("企画ルーム管理", overwrites=rules["admin"]))
         for key, name, topic in (("requests_ch", "参加申請", "新しく入った人の承認（管理者だけに表示）"),
@@ -295,7 +309,7 @@ async def join(bot, i, _a, _b):
         await i.user.add_roles(role)
         store.run("INSERT OR IGNORE INTO joins(user_id, name) VALUES(?,?)", i.user.id, i.user.display_name)
         store.update("joins", {"user_id": i.user.id}, status=OK)
-        return await say(i, "メンバーになりました。企画に入るときは、その企画の人に `/invite` を頼んでください。")
+        return await say(i, "メンバーになりました。企画に入るときは、その企画の人に「追加して」と伝えてください。")
     row = store.one("SELECT * FROM joins WHERE user_id=?", i.user.id)
     if row and row["status"] == NO:
         raise Refuse("参加は承認されていません。管理者に直接確認してください。")
