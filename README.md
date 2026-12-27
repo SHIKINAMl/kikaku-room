@@ -141,7 +141,9 @@ room start
    [Claude Console](https://platform.claude.com) でクレジットを購入し、APIキーを発行する。使った分だけかかり、ProやMaxなどの月額プランとは別の支払いです。Console側でも利用上限を設定してください。
 4. **GitHubの鍵を作る**（GitHubとつなぐ場合）
    1. GitHubの [Fine-grained tokens](https://github.com/settings/personal-access-tokens) で Generate new token を押す
-   2. Resource owner はリポジトリの持ち主、Repository access は **Only select repositories** で、使うリポジトリだけを選ぶ
+   2. Resource owner と Repository access を選ぶ。1つの鍵で使えるのは、同じ持ち主のリポジトリだけ
+      - **おすすめ:** 企画専用のOrganizationを作って持ち主に選び、**All repositories** にする。新しいリポジトリも自動で対象に入る
+      - 個人アカウントに置く場合は **Only select repositories** で、使うものだけを選ぶ
    3. Permissions は次の5つにする
       - Contents、Issues、Pull requests: **Read and write**
       - Actions: **Read-only**（テスト結果の表示用）
@@ -221,7 +223,7 @@ Windowsでは PowerShell で実行してください。`data.tgz` には会話�
 - ボットはコードを実行しません。Claudeが編集できるのは、企画書などの文書だけです。
 - 会話と添付ファイルはClaudeのAPIに送られます。メンバーに伝えておいてください。
 - 公開リポジトリとつなぐと、登録したIssueは誰でも見られます。文書を送るかどうかは、つなぐときに選べます。
-- GitHubの鍵には、使うリポジトリだけを選んでください。
+- GitHubの鍵は、企画用のOrganizationか、使うリポジトリだけに限ってください。
 - 追加した共通スキルからは、許可を省ける項目（`allowed-tools`、`hooks` など）を自動で取り除きます。
 
 不具合や提案は Issues へどうぞ。ログを貼るときは、トークンや会話の内容が入っていないか確認してください。

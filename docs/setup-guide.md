@@ -50,12 +50,16 @@
 
 ProやMaxの料金とは別の支払いです。
 
-**GitHubの鍵**
+**GitHubの置き場所と鍵**
 
-1. 練習用に**非公開**のリポジトリを作る。「Add a README file」にチェックを入れる（空だとつなげない）
-2. [Fine-grained tokens](https://github.com/settings/personal-access-tokens) で Generate new token を押す
-3. Repository access は **Only select repositories** にして、そのリポジトリだけを選ぶ
-4. Permissions を次のようにする
+企画用のOrganizationを1つ作り、企画のリポジトリはすべてそこに置きます。個人のリポジトリに鍵が届かず、新しい企画も自動で鍵の対象に入ります。
+
+1. GitHub右上の「＋」→ New organization → **Free** で作る
+2. その中に、練習用の**非公開**リポジトリを作る。「Add a README file」にチェックを入れる（空だとつなげない）
+3. [Fine-grained tokens](https://github.com/settings/personal-access-tokens) で Generate new token を押す
+4. Resource owner は**作ったOrganization**を選ぶ（自分の名前のままにしない）
+5. Repository access は **All repositories** にする
+6. Permissions を次のようにする
 
 | 項目 | 権限 |
 |---|---|
@@ -65,6 +69,12 @@ ProやMaxの料金とは別の支払いです。
 | Actions | Read-only |
 
 期限が切れると止まるので、日付をカレンダーに入れておきます。
+
+メンバーは、OrganizationのPeopleから招待し、使うリポジトリに **Write** の権限を付けます。権限がないと、Issueの担当者に設定できません。GitHubを使わない人は、招待しなくて大丈夫です。
+
+無料のOrganizationでは、非公開リポジトリのmainを保護できない場合があります。そのときは「mainには直接送らず、PRを出す」をチームの約束にします。
+
+**新しい企画を始めるとき:** Organizationにリポジトリを作り（READMEつき）、Discordで `/project new` → `/project link 組織名/リポジトリ名`
 
 ## 4. PCに入れて起動する
 
@@ -122,7 +132,7 @@ Discordで、上から順に試します。
 
 - [ ] `/project new 練習` → #役割分担 ができる
 - [ ] 「自己申告」→「まとめ役を決める」→「確定」→ #バグ報告 などが増える
-- [ ] #企画 で `/project link 自分の名前/リポジトリ名`
+- [ ] #企画 で `/project link 組織名/リポジトリ名`
 - [ ] `/github 自分のGitHubの名前`
 - [ ] #バグ報告 に1件書く →「Issueにする」→（APIキーがなければ「直す」で内容を書く）→「登録する」→「自分がやる」
 - [ ] GitHubでそのIssueのPRを作ってマージする → 数分後、元のスレッドに結果が届く →「直った」
