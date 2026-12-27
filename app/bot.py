@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, assets, docs_sync, roles, topics, tracker
+from . import admin, ai, assets, docs_sync, roles, topics, tracker, welcome
 from . import config as config_module
 from .agent import Setup, Turn
 from .common import Common
@@ -63,6 +63,7 @@ class Bot(discord.Client):
         self.patrol: asyncio.Task | None = None
         register(self)
         admin.register(self)
+        welcome.register(self)
 
     # ---- 権限 ----
     def space(self, category_id) -> Workspace:
@@ -274,9 +275,14 @@ class Bot(discord.Client):
             self.guild_id = guild.id
             await self.sync_commands()
             log.info("%s で使えるようになりました。", guild.name)
+        if guild.id == self.guild_id:
+            await welcome.try_post(self, guild)
 
     async def on_ready(self):
         log.info("%s が起動しました（%s）", NAME, self.user)
+        # 起動していない間に招待された場合も、ここで案内を出す
+        if guild := self.get_guild(self.guild_id or 0):
+            await welcome.try_post(self, guild)
         if not self.patrol:
             self.patrol = asyncio.create_task(self.watch())
 

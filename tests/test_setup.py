@@ -56,6 +56,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         import types
         bot = Bot(cfg(), Store(":memory:"))
         bot.sync_commands = AsyncMock()
+        bot.store.meta("welcome_ch", 1)
         await bot.on_guild_join(types.SimpleNamespace(id=5, name="s"))
         await bot.on_guild_join(types.SimpleNamespace(id=6, name="t"))
         self.assertEqual(bot.guild_id, 5)

@@ -4,7 +4,7 @@ import json
 import types
 import unittest
 import zipfile
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
@@ -156,6 +156,9 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
     async def test_setup_twice(self):
         """/setup は何度実行しても、チャンネルを重複して作らない。"""
         self.bot.store.run("DELETE FROM meta")
+        post = patch.object(admin.welcome, "post", AsyncMock())
+        post.start()
+        self.addCleanup(post.stop)
         made = {}
         role = MagicMock(id=900, mention="@管理者")
         category = MagicMock(id=901)

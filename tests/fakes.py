@@ -112,7 +112,7 @@ class User:
 
 class Guild:
     def __init__(self, forum=True):
-        self.id, self.channels, self.roles, self.users, self.forum = 1, {}, {}, {}, forum
+        self.id, self.channels, self.roles, self.users, self.forum, self.name = 1, {}, {}, {}, forum, "企画開発室"
         self.default_role, self.me, self.filesize_limit = Role("everyone"), Role("bot"), 10 ** 7
 
     def add(self, c):
@@ -131,6 +131,9 @@ class Guild:
         if not self.forum:
             raise discord.HTTPException(MagicMock(status=400), "no forum")
         return self.add(Chan(self, name, topic, overwrites, category))
+
+    async def create_text_channel(self, name, topic=None, position=None, overwrites=None):
+        return self.add(Chan(self, name, topic, overwrites))
 
     def get_role(self, i): return self.roles.get(i)
     def get_member(self, i): return self.users.get(i)

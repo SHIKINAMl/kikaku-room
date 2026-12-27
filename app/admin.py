@@ -5,6 +5,7 @@ import logging
 import discord
 from discord import app_commands
 
+from . import welcome
 from .common import make_skill, read_upload
 from .settings import COMMON, SPECS, clean
 from .ui import QUIET, Modal, field, say, text_file
@@ -260,6 +261,7 @@ def register(bot) -> None:
                 store.meta(key, (await category.create_text_channel(name, topic=topic, overwrites=rules)).id)
         await refresh_panel(bot)
         await bot.sync_common()
+        await welcome.post(bot, i.guild, again=True)
         await i.followup.send(f"管理用のカテゴリを用意しました → <#{store.meta('settings_ch')}>\n"
                               f"管理者を増やすときは、サーバーの設定で {role.mention} のロールを付けてください。", ephemeral=True)
 

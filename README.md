@@ -79,6 +79,7 @@ GitHubのマイルストーンとして保存され、GitHubの画面で直し�
 | `/invite` | 人を追加する（見るだけにもできる） |
 | `/project new`・`link`・`list`・`archive` | 企画を作る・GitHubとつなぐ・一覧と費用・保管 |
 | `/settings`・`/rules` | 設定・ルール（企画の中ではその企画、ほかでは共通） |
+| `/welcome` | 「はじめに」の案内文を変える（管理者用） |
 | `/setup` | 管理用のカテゴリ（#設定、#共通資料、#変更履歴）を作る |
 | `/skill new`・`add`・`edit`・`remove` | 相談相手のClaudeに渡す、共通の手順書 |
 
@@ -136,6 +137,7 @@ GitHubとつないだあと「スキルを入れるPRを作る」を押してマ
    docker compose up -d
    ```
 
+   サーバーに「はじめに」チャンネルができ、使い方の案内が投稿されます。文章は `/welcome` で変えられます。
 6. Discordで `/setup`、`/project new` を実行する。GitHubとつなぐときは、企画のチャンネルで `/project link 持ち主/リポジトリ名`
 
 うまく動かないときは `docker compose logs` を見てください。付けっぱなしにするPCでは、スリープを切り、Docker Desktopの「Start Docker Desktop when you sign in」をオンにします。

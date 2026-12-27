@@ -6,7 +6,9 @@ import types
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
 
 
 from app import ai, assets, roles, topics, tracker
@@ -334,6 +336,28 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.replies.append("説明です")
         self.assertIn("説明です", (await self.press("explain", self.taro, pr["number"])).said)
         self.assertEqual(self.asked[-1][0], "claude-sonnet-5-6")
+
+    async def test_welcome(self):
+        """参加したときに1度だけ作り、消されても勝手に作り直さない。"""
+        for _ in range(2):
+            await self.bot.on_guild_join(self.g)
+        (ch,) = [c for c in self.g.channels.values() if c.name == "はじめに"]
+        self.assertEqual(len(ch.messages), 1)
+        self.assertIn("# 企画開発室へようこそ", ch.text())
+        self.assertIn("@bot を通じて", ch.text())
+        self.assertFalse(ch.overwrites[self.g.default_role].send_messages)
+        self.assertIn("権限がありません", (await self.cmd("welcome", self.taro, ch)).said)
+        i = await self.cmd("welcome", self.boss, ch)
+        await i.fill("{server}の案内")
+        self.assertEqual(ch.text(), "企画開発室の案内")
+        await i.fill("")
+        self.assertIn("ようこそ", ch.text())
+        del self.g.channels[ch.id]
+        await self.bot.on_guild_join(self.g)
+        self.assertFalse([c for c in self.g.channels.values() if c.name == "はじめに"])
+        self.g.create_text_channel = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "x"))
+        self.store.run("DELETE FROM meta")
+        await self.bot.on_guild_join(self.g)
 
     # ---- 素材 ----
     async def submit(self, thread, user, *files, text=""):
