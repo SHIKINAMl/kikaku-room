@@ -110,6 +110,21 @@ GitHubとつないだあと「スキルを入れるPRを作る」を押してマ
 | `/finish-task` | テストし、変更点と確認方法をPRにまとめる |
 | `/catch-up` | いない間の変化をまとめる |
 
+## 簡単な導入（WSL・Linux）
+
+古いPCでも動かしやすい方法です。くわしくは [準備の手順](docs/setup-guide.md) を見てください。
+
+```bash
+git clone https://github.com/SHIKINAMl/kikaku-room
+cd kikaku-room
+./install.sh
+room config
+room check
+room start
+```
+
+`room backup`、`room update`、`room status` などで管理できます。Docker Desktopを使う場合は、次の「準備」から進めてください。
+
 ## 準備
 
 必要なもの: 付けっぱなしにできるPC、Discordのサーバー（管理権限）、ClaudeのAPIキー

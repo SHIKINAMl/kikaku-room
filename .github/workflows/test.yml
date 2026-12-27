@@ -14,3 +14,16 @@ jobs:
       - run: python -W ignore -m unittest discover -s tests -t .
       - run: docker build -t kikaku-room .
       - run: docker run --rm kikaku-room python -c "import app.bot, app.check"
+      - name: 管理用コマンド
+        run: |
+          shellcheck -e SC2337 tools/room install.sh
+          ./install.sh
+          cp .env.example .env
+          docker compose create
+          docker run --rm -u root -v kikaku-room-data:/data kikaku-room sh -c "echo before > /data/x"
+          room backup
+          docker run --rm -u root -v kikaku-room-data:/data kikaku-room sh -c "echo after > /data/x; touch /data/y"
+          echo はい | room restore "$(find backups -name '*.tgz')"
+          test "$(docker run --rm -v kikaku-room-data:/data kikaku-room sh -c 'cat /data/x; ls /data | grep -c y')" = "$(printf 'before\n0')"
+          docker run --rm -v kikaku-room-data:/data kikaku-room sh -c 'touch /data/projects-test'
+          room status
