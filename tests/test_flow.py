@@ -1,20 +1,21 @@
 """企画の作成から、役割分担、Issue、着手、重なり、結果の報告までを通しで確かめる。"""
+import io
 import json
 import tempfile
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import discord
 
-from app import ai, roles, topics, tracker
+from app import ai, assets, roles, topics, tracker
 from app.bot import Bot
 from app.config import Config
 from app.store import Store, now
 from app.text import areas_of, same_place, similarity, split
 from app.ui import HANDLERS, explain_error
-from tests.fakes import FakeGitHub, Guild, Msg, Press, Thread, User
+from tests.fakes import FakeGitHub, File, Guild, Msg, Press, Thread, User
 
 DRAFT = {"title": "ジャンプで壁をすり抜ける", "kind": "bug", "what": "すり抜ける", "why": "進めなくなる", "done": ["すり抜けない"],
          "areas": ["Assets/Scripts/Player"], "role": "プログラム", "rest": []}
@@ -333,6 +334,90 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.replies.append("説明です")
         self.assertIn("説明です", (await self.press("explain", self.taro, pr["number"])).said)
         self.assertEqual(self.asked[-1][0], "claude-sonnet-5-6")
+
+    # ---- 素材 ----
+    async def submit(self, thread, user, *files, text=""):
+        m = Msg(thread, text, user)
+        m.attachments = list(files)
+        thread.messages.append(m)
+        await self.bot.on_message(m)
+        return await self.press("asset_submit", user, m.id, thread)
+
+    async def info(self, i, origin, *values):
+        return await (await i.click(origin)).fill(*values)
+
+    async def test_asset_flow(self):
+        """依頼 → 提出 → 直し → 採用 → PR → マージ → 確認。"""
+        await self.start()
+        thread = await self.topic(kind="asset_ch")
+        self.assertIn("素材のスレッド", thread.text())
+        i = await self.press("asset_order", self.boss, thread.id, thread)
+        shown = await i.fill("敵の絵", "丸い敵", "512×512のPNG", "1月末", "")
+        await shown.click("登録する")
+        n = max(self.gh.items)
+        self.assertIn("512×512", self.gh.items[n]["body"])
+        await (await self.press("claim", self.hana, n, thread)).fill("")
+        self.assertIn("元データです", (await self.submit(thread, self.hana, File("a.psd"))).said)
+        self.assertIn("取り込めない種類", (await self.submit(thread, self.hana, File("a.exe"))).said)
+        i = await self.submit(thread, self.hana, File("てき.png", b"v1", 512), File("てき.psd"))
+        self.assertIn("第1版", i.said)
+        self.assertIn("512×512", i.said)
+        self.assertEqual(self.issue(n)["status"], tracker.REVIEW)
+        first = self.store.one("SELECT MAX(id) AS n FROM asset_versions")["n"]
+        await (await self.press("asset_fix", self.taro, first, thread)).fill("輪郭を太く")
+        self.assertEqual(self.issue(n)["status"], tracker.WORKING)
+        await self.submit(thread, self.hana, File("てき2.png", b"v2", 512))
+        self.assertIn("新しい版", (await self.press("asset_adopt", self.taro, first, thread)).said)
+        self.assertIn("別の人", (await self.press("asset_adopt", self.hana, first + 1, thread)).said)
+        self.assertIn("出どころと利用条件が未記入", (await self.cmd("asset check", self.taro, self.ch("plan_ch"))).said)
+        i = await self.press("asset_adopt", self.taro, first + 1, thread)
+        self.assertIn("半角", (await self.info(i, "自作", "てき", "花子", "自由")).said)
+        self.assertIn("採用しました", (await self.info(i, "自作", "enemy_slime", "花子", "このゲームだけ")).said)
+        self.assertEqual(self.gh.files, {"assets/images/enemy_slime.png": b"v2"})
+        self.assertIn("もう採用", (await self.press("asset_adopt", self.taro, first + 1, thread)).said)
+        await self.go_poll()
+        self.assertNotIn("別のPR", thread.text())
+        pr = next(p for p in self.gh.prs.values() if p["head"]["ref"] == "sozai/enemy_slime")
+        self.assertIn(f"Closes #{n}", pr["body"])
+        self.assertIn("取り込み待ち", str(tracker.board_embed(self.store, self.p()).to_dict()))
+        self.gh.merge(pr, closes=n)
+        await self.go_poll()
+        self.assertEqual(assets.get(self.store, thread.id)["status"], assets.MERGED)
+        self.assertEqual(self.issue(n)["status"], tracker.CHECK)
+        doc = self.bot.space(self.c).read("docs/素材一覧.md")
+        for text in ("enemy_slime", "このゲームだけ", "クレジットに載せる候補", "取り込み済み"):
+            self.assertIn(text, doc)
+        self.assertIn("見つかりません", (await self.cmd("asset check", self.taro, self.ch("plan_ch"))).said)
+
+    async def test_asset_3d_and_link(self):
+        await self.start()
+        self.bot.settings.set(self.c, "asset_root", "Assets/Art")
+        thread = await self.topic(kind="asset_ch")
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            for name in ("tree/tree.fbx", "tree/葉.png", "tree/memo.txt", "tree/tree.blend"):
+                z.writestr(name, name)
+        await self.submit(thread, self.hana, File("tree.zip", data.getvalue()))
+        i = await self.press("asset_adopt", self.taro, 1, thread)
+        self.assertIn("URL", (await self.info(i, "外部", "tree", "Someone", "CC BY 4.0", "なし")).said)
+        await self.info(i, "外部", "tree", "Someone", "CC BY 4.0", "https://example.com/tree")
+        self.assertEqual(sorted(self.gh.files), ["Assets/Art/models/tree/tree.fbx", "Assets/Art/models/tree/葉.png"])
+        # リンクでの提出は、手で取り込む
+        other = await self.topic(kind="asset_ch")
+        await self.submit(other, self.hana, text="大きいです https://drive.google.com/file/d/abc")
+        i = await self.press("asset_adopt", self.taro, 2, other)
+        self.assertIn("ほかの素材", (await self.info(i, "AI生成", "tree", "ツール", "商用可")).said)
+        await self.info(i, "AI生成", "bgm", "ツール", "商用可")
+        self.assertIn("手で取り込む素材", self.ch("progress_ch").text())
+        self.assertIn("AI生成です", (await self.cmd("asset check", self.taro, self.ch("plan_ch"))).said)
+        await self.press("asset_done", self.taro, other.id, other)
+        self.assertEqual(assets.get(self.store, other.id)["status"], assets.MERGED)
+
+    def test_asset_places(self):
+        plan = assets.plan_files
+        self.assertEqual(list(plan("se", "音", "a", {"x.WAV": b""})), ["a/audio/se.wav"])
+        self.assertEqual(list(plan("walk", "絵", "a", {"1.png": b"", "2.png": b""})), ["a/images/walk_1.png", "a/images/walk_2.png"])
+        self.assertEqual(assets.kind_of(["a.png", "b.fbx"]), "3D")
 
     async def test_digest_ci_and_errors(self):
         await self.start()

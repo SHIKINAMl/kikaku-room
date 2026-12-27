@@ -1,4 +1,5 @@
 """Discordから変えられる設定。企画の設定 → 共通の設定 → .env の順に探す。"""
+import re
 from dataclasses import dataclass
 
 COMMON = 0  # 共通の設定を表す番号（企画はカテゴリIDを使う）
@@ -26,6 +27,7 @@ SPECS = {
     "digest_hour": Spec("1日のまとめの時刻", "コミットのまとめを出す時刻（日本時間、0〜23時）", number=(0, 23), default="21"),
     "release_view": Spec("公開予定の見せ方", "#進捗 の一覧に、公開予定をどこまで出すか", default="all",
                          choices={"all": "まとめて", "next": "最も近いものだけ"}),
+    "asset_root": Spec("素材を置くフォルダ", "リポジトリの中の場所。例: Assets/Art", default="assets"),
     "wait_minutes": Spec("返事を待つ時間（分）", "Claudeの質問に返事がないとき、締め切るまでの時間", number=(1, 1440)),
     "turn_limit": Spec("1回の上限（ドル）", "1回の呼びかけで使う費用の目安の上限", number=(0.05, 100), admin=True),
     "monthly_limit": Spec("企画の月の上限（ドル）", "1つの企画が1か月に使える費用", number=(0, 10000), admin=True),
@@ -41,6 +43,11 @@ def clean(key: str, value: str) -> str:
     if spec.choices:
         if value not in spec.choices:
             raise ValueError("選べない値です。")
+        return value
+    if not spec.number:
+        value = value.strip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_-][\w.\- ]*(/[A-Za-z0-9_-][\w.\- ]*)*", value) or len(value) > 100:
+            raise ValueError("フォルダの場所を、半角で書いてください（例: Assets/Art）。")
         return value
     low, high = spec.number
     try:

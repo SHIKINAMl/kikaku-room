@@ -129,10 +129,10 @@ async def open_setting(bot, i, scope: int, key: str) -> None:
 
     async def done(i, values):
         text = values[0].strip()
-        await save(i, None if not text and (scope != COMMON or spec.number) else text)
-    empty = "空にすると共通に合わせます" if scope != COMMON else "空にすると最初の値に戻ります" if spec.number else ""
+        await save(i, None if not text else text)
+    empty = "空にすると共通に合わせます" if scope != COMMON else "空にすると最初の値に戻ります"
     await i.response.send_modal(Modal(spec.label, [field(
-        spec.label, s.own(scope, key) or (s.get(scope, key) if scope == COMMON else ""), required=False, limit=20, hint=empty or spec.help)], done))
+        spec.label, s.own(scope, key) or (s.get(scope, key) if scope == COMMON else ""), required=False, limit=100, hint=empty or spec.help)], done))
 
 
 async def open_rules(bot, i, scope: int) -> None:

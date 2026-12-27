@@ -7,7 +7,7 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects(
   category_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
-  roles_ch INTEGER, plan_ch INTEGER, docs_ch INTEGER, bug_ch INTEGER, talk_ch INTEGER, progress_ch INTEGER,
+  roles_ch INTEGER, plan_ch INTEGER, docs_ch INTEGER, bug_ch INTEGER, talk_ch INTEGER, asset_ch INTEGER, progress_ch INTEGER,
   lead_role INTEGER, member_role INTEGER, viewer_role INTEGER,
   lead_id INTEGER, deputy_id INTEGER, sheet TEXT DEFAULT '', contact TEXT DEFAULT '', no_reply TEXT DEFAULT '',
   roles_msg INTEGER, confirmed INTEGER DEFAULT 0,
@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS branches(
 CREATE TABLE IF NOT EXISTS commits(category_id INTEGER, sha TEXT, author TEXT, title TEXT, at INTEGER, PRIMARY KEY(category_id, sha));
 CREATE TABLE IF NOT EXISTS notices(category_id INTEGER, key TEXT, PRIMARY KEY(category_id, key));
 CREATE TABLE IF NOT EXISTS uses(category_id INTEGER, path TEXT, user_id INTEGER, name TEXT, at INTEGER, PRIMARY KEY(category_id, path));
+CREATE TABLE IF NOT EXISTS assets(
+  thread_id INTEGER PRIMARY KEY, category_id INTEGER, title TEXT, kind TEXT, name TEXT, origin TEXT, author TEXT, license TEXT,
+  url TEXT, status TEXT DEFAULT '制作中', version_id INTEGER, pr INTEGER, paths TEXT);
+CREATE TABLE IF NOT EXISTS asset_versions(
+  id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, no INTEGER, message_id INTEGER UNIQUE, user_id INTEGER, link TEXT);
 CREATE TABLE IF NOT EXISTS docs(
   category_id INTEGER, path TEXT, hash TEXT, head_msg INTEGER, thread_id INTEGER,
   msg_ids TEXT, PRIMARY KEY(category_id, path));

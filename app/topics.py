@@ -8,7 +8,7 @@ from .text import areas_of, cut, similarity
 from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, buttons, field, on
 
 log = logging.getLogger(__name__)
-KINDS = {"bug": "バグ", "feature": "新機能", "change": "仕様変更", "task": "作業"}
+KINDS = {"bug": "バグ", "feature": "新機能", "change": "仕様変更", "task": "作業", "asset": "素材"}
 TAGS = ["新機能", "仕様変更", "公開準備", "相談"]
 
 CHECK = """バグ報告を読み、直す人が再現するのに足りない情報だけを、報告した人への短い質問にします。

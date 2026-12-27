@@ -1,11 +1,16 @@
 """GitHubとのやり取り。AIは使わない。"""
+import base64
+import hashlib
+import json
 import re
 from datetime import datetime
+from fnmatch import fnmatch
 from urllib.parse import quote
 
 import aiohttp
 
 API = "https://api.github.com"
+WEB = "https://github.com"
 
 
 class GitHubError(Exception):
@@ -47,7 +52,7 @@ class GitHub:
         if not self.token:
             raise GitHubError(401)
         if not self.session:
-            self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+            self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
         headers = {"Authorization": f"Bearer {self.token}", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "kikaku-room",
                    "Accept": "application/vnd.github.diff" if raw else "application/vnd.github+json"}
         key = f"{path}?{sorted((params or {}).items())}"
@@ -156,13 +161,62 @@ class GitHub:
             return "failure"
         return "success" if all(r["status"] == "completed" for r in latest.values()) else "running"
 
-    async def propose_files(self, repo, base, branch, files: dict[str, str], title, body):
+    async def lfs_patterns(self, repo, base) -> list[str]:
+        """Git LFSで管理する決まりになっているファイルの種類。"""
+        try:
+            data = await self.request("GET", f"/repos/{repo}/contents/.gitattributes", params={"ref": base})
+        except GitHubError as e:
+            if e.status == 404:
+                return []
+            raise
+        lines = base64.b64decode(data.get("content") or "").decode(errors="replace").splitlines()
+        return [x.split()[0] for x in lines if "filter=lfs" in x.split() and not x.startswith("#")]
+
+    async def lfs_upload(self, repo, data: bytes) -> str:
+        """LFSの保管場所に送り、代わりにリポジトリへ置く目印を返す。"""
+        oid = hashlib.sha256(data).hexdigest()
+        auth = {"Authorization": "Basic " + base64.b64encode(f"x-access-token:{self.token}".encode()).decode()}
+        kind = {"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"}
+        slow = aiohttp.ClientTimeout(total=600)
+        try:
+            async with self.session.post(f"{WEB}/{repo}.git/info/lfs/objects/batch", headers={**auth, **kind}, data=json.dumps(
+                    {"operation": "upload", "transfers": ["basic"], "objects": [{"oid": oid, "size": len(data)}]})) as r:
+                if r.status != 200:
+                    raise GitHubError(r.status, "Git LFSに送れませんでした。容量の上限も確認してください。")
+                found = (await r.json(content_type=None))["objects"][0]
+            if "error" in found:
+                raise GitHubError(422, f"Git LFS: {found['error'].get('message', '')}")
+            actions = found.get("actions") or {}   # もう保管されていれば空
+            if up := actions.get("upload"):
+                async with self.session.put(up["href"], headers=up.get("header") or {}, data=data, timeout=slow) as r:
+                    if r.status >= 300:
+                        raise GitHubError(r.status, "Git LFSに送れませんでした。")
+            if check := actions.get("verify"):
+                async with self.session.post(check["href"], headers={**kind, **(check.get("header") or {})},
+                                             data=json.dumps({"oid": oid, "size": len(data)})) as r:
+                    if r.status >= 300:
+                        raise GitHubError(r.status, "Git LFSで確認できませんでした。")
+        except (aiohttp.ClientError, TimeoutError):
+            raise GitHubError(0) from None
+        return f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(data)}\n"
+
+    async def propose_files(self, repo, base, branch, files: dict[str, str | bytes], title, body):
         """ファイルを追加するPRを作る（mainには直接書き込まない）。"""
         root = f"/repos/{repo}/git"
         head = (await self.request("GET", f"{root}/ref/heads/{quote(base)}"))["object"]["sha"]
         tree = (await self.request("GET", f"{root}/commits/{head}"))["tree"]["sha"]
-        new = await self.request("POST", f"{root}/trees", body={"base_tree": tree, "tree": [
-            {"path": p, "mode": "100644", "type": "blob", "content": c} for p, c in files.items()]})
+        lfs = await self.lfs_patterns(repo, base) if any(isinstance(c, bytes) for c in files.values()) else []
+        entries = []
+        for path, content in files.items():
+            entry = {"path": path, "mode": "100644", "type": "blob"}
+            if isinstance(content, bytes) and any(fnmatch(path, x) or fnmatch(path.rsplit("/", 1)[-1], x) for x in lfs):
+                content = await self.lfs_upload(repo, content)
+            if isinstance(content, bytes):
+                blob = await self.request("POST", f"{root}/blobs", body={"content": base64.b64encode(content).decode(), "encoding": "base64"})
+                entries.append({**entry, "sha": blob["sha"]})
+            else:
+                entries.append({**entry, "content": content})
+        new = await self.request("POST", f"{root}/trees", body={"base_tree": tree, "tree": entries})
         commit = await self.request("POST", f"{root}/commits", body={"message": title, "tree": new["sha"], "parents": [head]})
         try:
             await self.request("POST", f"{root}/refs", body={"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
@@ -172,5 +226,7 @@ class GitHub:
             await self.request("PATCH", f"{root}/refs/heads/{branch}", body={"sha": commit["sha"], "force": True})
         owner = repo.split("/")[0]
         opened = await self.request("GET", f"/repos/{repo}/pulls", params={"state": "open", "head": f"{owner}:{branch}"})
-        return opened[0] if opened else await self.request("POST", f"/repos/{repo}/pulls", body={
+        if opened:
+            return await self.request("PATCH", f"/repos/{repo}/pulls/{opened[0]['number']}", body={"title": title, "body": body})
+        return await self.request("POST", f"/repos/{repo}/pulls", body={
             "title": title, "body": body, "head": branch, "base": base})

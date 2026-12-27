@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, docs_sync, roles, topics, tracker
+from . import admin, ai, assets, docs_sync, roles, topics, tracker
 from . import config as config_module
 from .agent import Setup, Turn
 from .common import Common
@@ -227,7 +227,8 @@ class Bot(discord.Client):
         viewer, member, lead = (guild.get_role(p[k]) for k in ("viewer_role", "member_role", "lead_role"))
         rules = overwrites(guild, guild.me, viewer, member, lead)
         for key, name, topic, tags in (("bug_ch", "バグ報告", "1件につき1つ。何をしたら、どうなったかを書いてください。", []),
-                                       ("talk_ch", "議論", "新機能、仕様変更、公開の準備など。1つの話題につき1つ。", topics.TAGS)):
+                                       ("talk_ch", "議論", "新機能、仕様変更、公開の準備など。1つの話題につき1つ。", topics.TAGS),
+                                       ("asset_ch", "素材", "絵・音・3Dの依頼と提出。素材1つにつき1つ。", ["絵", "音", "3D", "募集中"])):
             if self.get_channel(p[key] or 0):
                 continue
             try:
@@ -305,6 +306,13 @@ class Bot(discord.Client):
         except Exception:
             log.exception("見回りに失敗（%s）", category_id)
 
+    async def open_topic(self, thread, message, category_id, kind):
+        if kind == "asset":
+            await assets.opened(self, thread, message, category_id)
+            await assets.posted(self, message, category_id)
+        else:
+            await topics.opened(self, thread, message, category_id, kind)
+
     # ---- 受信 ----
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild or message.guild.id != self.guild_id:
@@ -315,15 +323,20 @@ class Bot(discord.Client):
         p = self.project_of(channel)
         if not p or p["archived"] or not self.is_member(message.author, p):
             return
-        c, kinds = p["category_id"], {p["bug_ch"]: "bug", p["talk_ch"]: "talk"}
+        c, kinds = p["category_id"], {p["bug_ch"]: "bug", p["talk_ch"]: "talk", p["asset_ch"]: "asset"}
         if channel.id in kinds and channel.id:            # 普通のチャンネルで代用している場合
             name = cut(re.sub(r"\s+", " ", message.clean_content).strip(), 80) or "話題"
             channel = await message.create_thread(name=name, auto_archive_duration=10080)
-            await topics.opened(self, channel, message, c, kinds[message.channel.id])
+            await self.open_topic(channel, message, c, kinds[message.channel.id])
         elif isinstance(channel, discord.Thread) and channel.parent_id in kinds and channel.id == message.id:
-            await topics.opened(self, channel, message, c, kinds[channel.parent_id])
-        elif not (channel.id == p["plan_ch"] or isinstance(channel, discord.Thread)
-                  and self.store.one("SELECT 1 FROM topics WHERE thread_id=?", channel.id)):
+            await self.open_topic(channel, message, c, kinds[channel.parent_id])
+        elif isinstance(channel, discord.Thread):
+            topic = self.store.one("SELECT kind FROM topics WHERE thread_id=?", channel.id)
+            if not topic:
+                return
+            if topic["kind"] == "asset":
+                await assets.posted(self, message, c)
+        elif channel.id != p["plan_ch"]:
             return
         if self.user in message.mentions:
             self.spawn(self.chat(c, channel, message))
@@ -454,7 +467,7 @@ def register(bot: Bot):
         p, guild = store.project(category_id), i.guild
         store.set_project(category_id, archived=1)
         given = [guild.get_role(p[k]) for k in ("viewer_role", "member_role", "lead_role")]
-        for key in ("roles_ch", "plan_ch", "bug_ch", "talk_ch"):
+        for key in ("roles_ch", "plan_ch", "bug_ch", "talk_ch", "asset_ch"):
             if (channel := bot.get_channel(p[key] or 0)) and all(given):
                 await channel.edit(overwrites=overwrites(guild, guild.me, *given)["look"])
         await say(i, "保管しました。ファイルは残っています。")
@@ -585,6 +598,14 @@ def register(bot: Bot):
         lines = tracker.release_lines(store, bot.need_repo(here(i))["category_id"])
         await say(i, "\n".join(f"🚩 {x}" for x in lines) or "まだ公開予定がありません。まとめ役が `/release set` で登録できます。")
     tree.add_command(release)
+
+    asset = app_commands.Group(name="asset", description="素材（絵・音・3D）", guild_only=True)
+
+    @asset.command(name="check", description="公開の前に、素材の利用条件や取り込みの漏れを確かめる")
+    async def asset_check(i: discord.Interaction):
+        found = assets.problems(store, here(i))
+        await say(i, cut("🎨 **確かめてほしい素材**\n" + "\n".join(f"- {x}" for x in found), 1900) if found else "🎨 漏れは見つかりませんでした。")
+    tree.add_command(asset)
 
     @tree.error
     async def on_error(i: discord.Interaction, error):

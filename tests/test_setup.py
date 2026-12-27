@@ -1,4 +1,6 @@
 """設定まわりを確かめる。"""
+import base64
+import json
 import os
 import subprocess
 import tempfile
@@ -93,6 +95,12 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
             if r.path.endswith("/actions/runs"):
                 return web.json_response({"workflow_runs": [{"workflow_id": 1, "conclusion": "success", "status": "completed"},
                                                             {"workflow_id": 1, "conclusion": "failure", "status": "completed"}]})
+            if r.path.endswith("/contents/.gitattributes"):
+                return web.json_response({"content": base64.b64encode(b"# x\n*.fbx filter=lfs diff=lfs merge=lfs -text\n").decode()})
+            if r.path.endswith("/objects/batch"):
+                o = json.loads(await r.text())["objects"][0]
+                url = str(server.make_url("/store"))
+                return web.json_response({"objects": [{**o, "actions": {"upload": {"href": url}, "verify": {"href": url}}}]})
             if r.path.endswith("/pulls") and r.method == "GET":
                 return web.json_response([])
             return web.json_response({"object": {"sha": "a"}, "tree": {"sha": "b"}, "sha": "c", "html_url": "u"})
@@ -101,13 +109,19 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         server = TestServer(app)
         await server.start_server()
         gh = github.GitHub("t")
-        with patch.object(github, "API", str(server.make_url("")).rstrip("/")):
+        base = str(server.make_url("")).rstrip("/")
+        with patch.object(github, "API", base), patch.object(github, "WEB", base):
             for _ in range(2):
                 self.assertEqual(await gh.issues("o/r", None), [{"number": 1}])
             with self.assertRaisesRegex(github.GitHubError, "見つかりません"):
                 await gh.repo("o/missing")
             self.assertEqual(await gh.ci("o/r", "s"), "success")
             self.assertEqual((await gh.propose_files("o/r", "main", "b", {"a": "x"}, "t", "b"))["html_url"], "u")
+            await gh.propose_files("o/r", "main", "b", {"m/a.fbx": b"model", "m/b.png": b"pic"}, "t", "b")
+        tree = json.loads([body for m, p, body in seen if p.endswith("/git/trees")][-1])["tree"]
+        self.assertIn("git-lfs.github.com/spec/v1", tree[0]["content"])
+        self.assertIn("sha", tree[1])
+        self.assertIn(("PUT", "/store", "model"), seen)
         self.assertIn("PATCH", [m for m, *_ in seen])
         await gh.session.close()
         await server.close()

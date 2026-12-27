@@ -38,6 +38,13 @@ class Msg:
         return self.box.guild.add(Thread(self.box, name))
 
 
+class File:
+    def __init__(self, filename, data=b"x", width=None):
+        self.id, self.filename, self.data, self.size, self.width, self.height = next(IDS), filename, data, len(data), width, width
+
+    async def read(self): return self.data
+
+
 class Chan:
     def __init__(self, guild, name="", topic=None, overwrites=None, category=None, available_tags=None):
         self.id, self.guild, self.name, self.messages, self.archived = next(IDS), guild, name, [], False
@@ -260,7 +267,12 @@ class FakeGitHub:
 
     async def propose_files(self, repo, base, branch, files, title, body):
         self.files = files
-        return {"html_url": "https://github.com/o/r/pull/99"}
+        if branch.startswith("kikaku-room"):
+            return {"html_url": "https://github.com/o/r/pull/99", "number": 99}
+        old = next((p for p in self.prs.values() if p["head"]["ref"] == branch and p["state"] == "open"), None)
+        if old:
+            old.update(title=title, body=body)
+        return old or self.new_pull(title, "owner", branch, body)
 
 
 # ---- 偽のClaude API ----

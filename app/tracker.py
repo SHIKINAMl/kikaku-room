@@ -16,6 +16,7 @@ from .workspace import DOCS_BRANCH, JST
 
 log = logging.getLogger(__name__)
 DAY = 86400
+ASSET_BRANCH = "sozai/"
 OPEN, WORKING, REVIEW, CHECK, DONE = "募集中", "対応中", "レビュー待ち", "確認待ち", "完了"
 ACTIVE = (WORKING, REVIEW)
 AREA_MARK = "触る場所:"
@@ -366,12 +367,14 @@ async def on_comment(bot, c, data) -> None:
 
 
 async def on_pull(bot, p, data, quiet) -> None:
+    from . import assets   # 互いに使うため、ここで読み込む
     store, c, n = bot.store, p["category_id"], data["number"]
     if data["head"]["ref"].startswith(DOCS_BRANCH):
         return
     state = "merged" if data["merged_at"] else data["state"] if data["state"] == "closed" else "draft" if data["draft"] else "open"
     old = store.one("SELECT * FROM prs WHERE category_id=? AND number=?", c, n)
     number, author = linked_issue(data), data["user"]["login"]
+    ours = data["head"]["ref"].startswith(ASSET_BRANCH)   # ボットが出した素材の取り込み
     pr = {"category_id": c, "number": n, "title": data["title"], "url": data["html_url"], "state": state, "issue": number,
           "author": author, "branch": data["head"]["ref"], "head": data["head"]["sha"],
           "ci": old["ci"] if old and old["head"] == data["head"]["sha"] else None}
@@ -379,7 +382,9 @@ async def on_pull(bot, p, data, quiet) -> None:
     row = store.issue(c, number) if number else None
     if old and old["state"] == state or quiet and state not in ("open", "draft"):
         return
-    if state in ("open", "draft") and row and row["state"] == "open":
+    if state == "merged" and ours:
+        await assets.merged(bot, c, data["head"]["ref"])
+    if state in ("open", "draft") and row and row["state"] == "open" and not ours:
         if row["assignee_login"] and row["assignee_login"].lower() != author.lower() or not row["assignee_login"] and row["assignee_id"] \
                 and row["assignee_id"] != store.user_of(author):
             if not quiet and store.once(c, f"double:{n}"):
@@ -432,7 +437,7 @@ async def poll_branches(bot, category_id) -> None:
     base_sha = listed.pop(p["base"], None)
     if not base_sha:
         return
-    work = {n: s for n, s in listed.items() if not n.startswith(DOCS_BRANCH) and not n.startswith(("dependabot/", "gh-pages"))}
+    work = {n: s for n, s in listed.items() if not n.startswith(DOCS_BRANCH) and not n.startswith(("dependabot/", "gh-pages", ASSET_BRANCH))}
     for row in store.all("SELECT name FROM branches WHERE category_id=?", category_id):
         if row["name"] not in work:
             store.run("DELETE FROM branches WHERE category_id=? AND name=?", category_id, row["name"])
@@ -577,6 +582,8 @@ def board_embed(store, p, view: str = "all") -> discord.Embed:
             + (" 💤" if r["commit_at"] < now() - 7 * DAY else "") for r in rows]), inline=False)
     if rows := store.all("SELECT * FROM uses WHERE category_id=?", c):
         embed.add_field(name="🔒 使用中のファイル", value=fit([f"・`{r['path']}` <@{r['user_id']}>" for r in rows]), inline=False)
+    if rows := store.all("SELECT * FROM assets WHERE category_id=? AND status IN ('確認待ち','取り込み待ち','手で取り込み') ORDER BY rowid", c):
+        embed.add_field(name=f"🎨 素材（{len(rows)}）", value=fit([f"・<#{r['thread_id']}> {r['status']}" + ("" if r["origin"] else "　⚠️情報なし") for r in rows]), inline=False)
     if not embed.fields:
         embed.description = "まだIssueもPRもありません。"
     return embed

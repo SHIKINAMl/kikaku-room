@@ -239,5 +239,5 @@ async def confirm(bot, i, category_id) -> None:
         await save(bot, i, category_id, "確定しました。分担表は #資料 にも載せました。")
     p = bot.store.project(category_id)
     if first and (channel := bot.get_channel(p["roles_ch"])):
-        await channel.send(f"🎉 分担が決まりました。<#{p['bug_ch']}>、<#{p['talk_ch']}>、<#{p['progress_ch']}> が使えます。\n"
+        await channel.send(f"🎉 分担が決まりました。<#{p['bug_ch']}>、<#{p['talk_ch']}>、<#{p['asset_ch']}>、<#{p['progress_ch']}> が使えます。\n"
                            "交代や手伝いの募集は、このチャンネルでどうぞ。", allowed_mentions=QUIET)
