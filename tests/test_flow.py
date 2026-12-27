@@ -5,19 +5,20 @@ import tempfile
 import types
 import unittest
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
 
-from app import ai, assets, roles, topics, tracker
+from app import ai, assets, roles, server, topics, tracker
 from app.bot import Bot
 from app.config import Config
 from app.store import Store, now
 from app.text import areas_of, same_place, similarity, split
 from app.ui import HANDLERS, explain_error
-from tests.fakes import FakeGitHub, File, Guild, Msg, Press, Thread, User
+from tests.fakes import Chan, FakeGitHub, File, Guild, Msg, Press, Thread, User
 
 DRAFT = {"title": "ジャンプで壁をすり抜ける", "kind": "bug", "what": "すり抜ける", "why": "進めなくなる", "done": ["すり抜けない"],
          "areas": ["Assets/Scripts/Player"], "role": "プログラム", "rest": []}
@@ -337,27 +338,121 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("説明です", (await self.press("explain", self.taro, pr["number"])).said)
         self.assertEqual(self.asked[-1][0], "claude-sonnet-5-6")
 
-    async def test_welcome(self):
-        """参加したときに1度だけ作り、消されても勝手に作り直さない。"""
+    async def test_server_setup(self):
+        """参加したときに1度だけ共通の場所を作り、消されても勝手に作り直さない。"""
+        self.g.owner_id = self.boss.id
+        self.g.add(Chan(self.g, "もとからある"))
         for _ in range(2):
             await self.bot.on_guild_join(self.g)
-        (ch,) = [c for c in self.g.channels.values() if c.name == "はじめに"]
-        self.assertEqual(len(ch.messages), 1)
-        self.assertIn("# 企画開発室へようこそ", ch.text())
-        self.assertIn("@bot を通じて", ch.text())
-        self.assertFalse(ch.overwrites[self.g.default_role].send_messages)
-        self.assertIn("権限がありません", (await self.cmd("welcome", self.taro, ch)).said)
-        i = await self.cmd("welcome", self.boss, ch)
+        ch = {c.name: c for c in self.g.channels.values()}
+        self.assertEqual(set(ch), {"もとからある", "はじめに", "共通", "お知らせ", "雑談", "質問", "共通資料", "作業通話", "企画ルーム管理", "参加申請", "設定", "変更履歴", "共通ルール"})
+        self.assertIsNone(ch["もとからある"].overwrites)
+        role = {r.name: r for r in self.g.roles.values()}
+        self.assertEqual({r.name for r in self.boss.roles}, {"メンバー", "企画ルーム管理者"})
+        everyone, member, manager = self.g.default_role, role["メンバー"], role["企画ルーム管理者"]
+
+        def can(name, who):
+            o = ch[name].overwrites.get(who)
+            return (o.view_channel, o.send_messages) if o else (None, None)
+        self.assertEqual(can("はじめに", everyone), (True, False))
+        self.assertEqual([can(n, everyone)[0] for n in ("お知らせ", "雑談", "作業通話", "共通資料", "設定")], [False] * 5)
+        self.assertEqual([can(n, member) for n in ("お知らせ", "雑談", "共通資料", "設定")], [(True, False), (True, True), (True, False), (None, None)])
+        self.assertEqual([can(n, manager) for n in ("お知らせ", "設定")], [(True, True), (True, False)])
+        self.assertEqual(len(ch["設定"].messages), 1)
+        first = ch["はじめに"]
+        self.assertEqual(len(first.messages), 1)
+        self.assertIn("# 企画開発室へようこそ", first.text())
+        self.assertIn("管理者が承認すると", first.text())
+        self.assertIn("権限がありません", (await self.cmd("welcome", self.taro, first)).said)
+        i = await self.cmd("welcome", self.boss, first)
         await i.fill("{server}の案内")
-        self.assertEqual(ch.text(), "企画開発室の案内")
-        await i.fill("")
-        self.assertIn("ようこそ", ch.text())
-        del self.g.channels[ch.id]
+        self.assertIn("企画開発室の案内", first.text())
+        # ボタンだけで参加できる方式にも変えられる
+        from app import admin
+        i = Press(self.boss, self.g, ch["設定"], self.bot)
+        await admin.open_setting(self.bot, i, 0, "join")
+        with patch.object(discord.ui.Select, "values", ["button"]):
+            await i.view.children[0].callback(Press(self.boss, self.g, ch["設定"], self.bot))
+        self.assertIn("「メンバーになる」を押すと", first.text())
+        self.c = 0
+        self.assertIn("メンバーになりました", (await self.press("join", self.taro, 0, first)).said)
+        self.assertIn(member, self.taro.roles)
+        # 消されたものは /setup のときだけ作り直す
+        del self.g.channels[ch["雑談"].id]
         await self.bot.on_guild_join(self.g)
-        self.assertFalse([c for c in self.g.channels.values() if c.name == "はじめに"])
-        self.g.create_text_channel = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "x"))
-        self.store.run("DELETE FROM meta")
+        self.assertNotIn("雑談", [c.name for c in self.g.channels.values()])
+        await self.cmd("setup", self.boss, first)
+        self.assertIn("雑談", [c.name for c in self.g.channels.values()])
+        self.assertEqual(sum(c.name == "お知らせ" for c in self.g.channels.values()), 1)
+
+    async def test_new_member_must_be_approved(self):
+        self.g.owner_id, self.c = self.boss.id, 0
+        self.g.users = {self.boss.id: self.boss}
         await self.bot.on_guild_join(self.g)
+        everyone = self.g.default_role
+        # 持ち主だけの新しいサーバーでは、全体の権限も自動で絞る。通話などは変えない
+        self.assertFalse(everyone.permissions.view_channel or everyone.permissions.create_instant_invite or everyone.permissions.mention_everyone)
+        self.assertTrue(everyone.permissions.connect)
+        ask, first = (next(c for c in self.g.channels.values() if c.name == n) for n in ("参加申請", "はじめに"))
+        self.assertIn("権限を厳しくしました", ask.text())
+        self.taro.guild, self.taro.created_at = self.g, datetime.now(timezone.utc)
+        self.g.users[self.taro.id] = self.taro
+        await self.bot.on_member_join(self.taro)
+        self.assertEqual(self.taro.roles, [])
+        self.assertIn("30日たっていない", ask.text())
+        i = await self.press("join", self.taro, 0, first)
+        await i.fill("たろう", "花子の紹介")
+        self.assertEqual(ask.text().count("参加の申請"), 1)
+        self.assertIn("花子の紹介", ask.text())
+        self.assertIn("管理者だけ", (await self.press("approve", self.taro, self.taro.id, ask)).said)
+        await self.press("hold", self.boss, self.taro.id, ask)
+        self.assertIn("承認されていません", (await self.press("join", self.taro, 0, first)).said)
+        await self.press("approve", self.boss, self.taro.id, ask)
+        self.assertEqual([r.name for r in self.taro.roles], ["メンバー"])
+        self.assertIn("もう承認", (await self.press("approve", self.boss, self.taro.id, ask)).said)
+        # 出て行って入り直すと、もう一度承認が必要
+        self.taro.roles = []
+        await self.bot.on_member_remove(self.taro)
+        self.assertIn("もうサーバーにいません", (await self.press("approve", self.boss, self.taro.id, ask)).said)
+        await self.bot.on_member_join(self.taro)
+        self.assertEqual(self.taro.roles, [])
+        # 承認前の人は、企画にも追加できない
+        await self.cmd("project new", self.boss, None, "ゲーム")
+        self.c = self.store.projects()[0]["category_id"]
+        self.assertIn("承認されていません", (await self.cmd("invite", self.boss, self.ch("plan_ch"), self.taro)).said)
+        self.assertEqual(self.taro.roles, [])
+        # ボットが止まっている間に入った人
+        self.hana.guild, self.hana.joined_at = self.g, datetime.now(timezone.utc) + timedelta(hours=1)
+        self.g.users[self.hana.id] = self.hana
+        for _ in range(2):
+            await server.catch_up(self.bot, self.g)
+        self.assertEqual(ask.text().count("（花子）"), 1)
+        # 元に戻す
+        await self.press("unlock", self.boss, 0, ask)
+        self.assertTrue(everyone.permissions.view_channel and everyone.permissions.mention_everyone)
+
+    async def test_existing_server_is_not_locked(self):
+        """すでに人がいるサーバーでは、ボタンを押すまで全体の権限を変えない。"""
+        self.g.owner_id, self.c = self.boss.id, 0
+        await self.bot.on_guild_join(self.g)
+        ask = next(c for c in self.g.channels.values() if c.name == "参加申請")
+        self.assertTrue(self.g.default_role.permissions.view_channel)
+        self.assertIn("すでに3人", ask.text())
+        self.assertIn("管理者だけ", (await self.press("lock", self.taro, 0, ask)).said)
+        i = await self.press("lock", self.boss, 0, ask)
+        self.assertIn("太郎", i.said)
+        await i.click("厳しくする")
+        self.assertFalse(self.g.default_role.permissions.view_channel)
+
+    async def test_server_setup_without_permission(self):
+        """途中で権限が足りなくても止まらず、/setup で続きから作れる。"""
+        self.g.owner_id = self.boss.id
+        with patch.object(self.g, "create_category", AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "x"))):
+            await self.bot.on_guild_join(self.g)
+        self.assertIsNone(self.store.meta("prepared"))
+        await self.cmd("setup", self.boss, None)
+        names = [c.name for c in self.g.channels.values()]
+        self.assertEqual((names.count("はじめに"), names.count("設定"), len(self.g.roles)), (1, 1, 2))
 
     # ---- 素材 ----
     async def submit(self, thread, user, *files, text=""):

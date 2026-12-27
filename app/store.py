@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS assets(
   url TEXT, status TEXT DEFAULT '制作中', version_id INTEGER, pr INTEGER, paths TEXT);
 CREATE TABLE IF NOT EXISTS asset_versions(
   id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, no INTEGER, message_id INTEGER UNIQUE, user_id INTEGER, link TEXT);
+CREATE TABLE IF NOT EXISTS joins(user_id INTEGER PRIMARY KEY, name TEXT, status TEXT DEFAULT '承認待ち', note TEXT DEFAULT '', msg_id INTEGER);
 CREATE TABLE IF NOT EXISTS docs(
   category_id INTEGER, path TEXT, hash TEXT, head_msg INTEGER, thread_id INTEGER,
   msg_ids TEXT, PRIMARY KEY(category_id, path));

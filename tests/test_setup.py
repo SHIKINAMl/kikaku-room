@@ -34,7 +34,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(SystemExit, "WAIT_MINUTES"):
                 config.load()
 
-    async def results(self, guilds, flags=1 << 19, guild=None, claude=200, token=200, github=200):
+    async def results(self, guilds, flags=1 << 19 | 1 << 15, guild=None, claude=200, token=200, github=200):
         async def get(session, url, headers):
             if "anthropic" in url:
                 return claude, {}
@@ -48,7 +48,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         one, two = [{"id": "1", "name": "A"}], [{"id": "1", "name": "A"}, {"id": "2", "name": "B"}]
         self.assertTrue(all(ok for ok, _ in await self.results(one)))
         self.assertIn("client_id=42", str(await self.results([])))
-        for bad in (dict(guilds=two), dict(guilds=one, guild=9), dict(guilds=one, flags=0),
+        for bad in (dict(guilds=two), dict(guilds=one, guild=9), dict(guilds=one, flags=0), dict(guilds=one, flags=1 << 19),
                     dict(guilds=one, claude=401), dict(guilds=one, token=401), dict(guilds=one, github=401)):
             self.assertFalse(all(ok for ok, _ in await self.results(**bad)))
 
@@ -56,7 +56,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         import types
         bot = Bot(cfg(), Store(":memory:"))
         bot.sync_commands = AsyncMock()
-        bot.store.meta("welcome_ch", 1)
+        bot.store.meta("prepared", 1)
         await bot.on_guild_join(types.SimpleNamespace(id=5, name="s"))
         await bot.on_guild_join(types.SimpleNamespace(id=6, name="t"))
         self.assertEqual(bot.guild_id, 5)

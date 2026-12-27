@@ -29,6 +29,8 @@ SPECS = {
                          choices={"all": "まとめて", "next": "最も近いものだけ"}),
     "asset_root": Spec("素材を置くフォルダ", "リポジトリの中の場所。例: Assets/Art", default="assets"),
     "wait_minutes": Spec("返事を待つ時間（分）", "Claudeの質問に返事がないとき、締め切るまでの時間", number=(1, 1440)),
+    "join": Spec("メンバーになる方法", "共通のチャンネルが見える「メンバー」のロールの付け方", default="approve", common_only=True,
+                 choices={"approve": "管理者が承認する（厳しめ）", "button": "ボタンを押せばすぐ参加（ゆるめ）"}),
     "turn_limit": Spec("1回の上限（ドル）", "1回の呼びかけで使う費用の目安の上限", number=(0.05, 100), admin=True),
     "monthly_limit": Spec("企画の月の上限（ドル）", "1つの企画が1か月に使える費用", number=(0, 10000), admin=True),
     "total_limit": Spec("全体の月の上限（ドル）", "すべての企画を合わせて1か月に使える費用", number=(0, 10000),

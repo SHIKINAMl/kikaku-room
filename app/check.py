@@ -8,7 +8,7 @@ from .bot import NAME, invite_url
 
 DISCORD = "https://discord.com/api/v10"
 CLAUDE = "https://api.anthropic.com/v1/models/"
-MESSAGE_CONTENT = 1 << 18 | 1 << 19
+INTENTS = {"Message Content Intent": 1 << 18 | 1 << 19, "Server Members Intent": 1 << 14 | 1 << 15}
 
 
 async def get(session, url, headers):
@@ -24,8 +24,9 @@ async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
         results.append((False, f"Discordのトークンが使えません（{status}）。DISCORD_TOKEN を確認してください。"))
     else:
         results.append((True, f"Discordのボット: {app['name']}"))
-        on = bool(app.get("flags", 0) & MESSAGE_CONTENT)
-        results.append((on, "Message Content Intent" if on else "Bot ページで Message Content Intent をオンにしてください。"))
+        for name, bits in INTENTS.items():
+            on = bool(app.get("flags", 0) & bits)
+            results.append((on, name if on else f"Bot ページで {name} をオンにしてください。"))
         _, guilds = await get(session, f"{DISCORD}/users/@me/guilds", auth)
         names = {int(g["id"]): g["name"] for g in guilds}
         if not names:

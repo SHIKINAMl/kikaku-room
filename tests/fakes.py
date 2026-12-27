@@ -74,6 +74,8 @@ class Chan:
     async def create_text_channel(self, name, **kw):
         return self.guild.add(Chan(self.guild, name, category=self, **kw))
 
+    create_voice_channel = create_text_channel
+
     async def history(self, limit=100, before=None, after=None, oldest_first=False):
         for m in reversed(self.messages):
             if (not before or m.id < before.id) and (not after or m.id > after.id):
@@ -93,14 +95,17 @@ class Thread(Chan):
 
 
 class Role:
-    def __init__(self, name):
+    def __init__(self, name, permissions=None):
         self.id, self.name, self.mention = next(IDS), name, "@" + name
+        self.permissions = permissions or discord.Permissions.none()
 
+    async def edit(self, permissions, reason=None): self.permissions = permissions
     async def delete(self): pass
 
 
 class User:
     bot = False
+    created_at = joined_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
 
     def __init__(self, name, admin=False):
         self.id, self.display_name, self.roles, self.mention = next(IDS), name, [], "@" + name
@@ -113,14 +118,20 @@ class User:
 class Guild:
     def __init__(self, forum=True):
         self.id, self.channels, self.roles, self.users, self.forum, self.name = 1, {}, {}, {}, forum, "企画開発室"
-        self.default_role, self.me, self.filesize_limit = Role("everyone"), Role("bot"), 10 ** 7
+        self.owner_id = None
+        self.default_role, self.me, self.filesize_limit = Role("everyone", discord.Permissions(view_channel=True, send_messages=True, create_instant_invite=True, mention_everyone=True, connect=True)), Role("bot"), 10 ** 7
+        self.me.guild_permissions = discord.Permissions.all()
+        self.self_role = Role("bot-role", discord.Permissions.all())
+
+    @property
+    def members(self): return list(self.users.values())
 
     def add(self, c):
         self.channels[c.id] = c
         return c
 
-    async def create_role(self, name):
-        r = Role(name)
+    async def create_role(self, name, permissions=None):
+        r = Role(name, permissions)
         self.roles[r.id] = r
         return r
 
@@ -137,6 +148,7 @@ class Guild:
 
     def get_role(self, i): return self.roles.get(i)
     def get_member(self, i): return self.users.get(i)
+    async def fetch_member(self, i): return self.users[i]
 
     async def fetch_channel(self, i):
         if i not in self.channels:

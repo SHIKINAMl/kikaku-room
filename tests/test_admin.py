@@ -4,7 +4,7 @@ import json
 import types
 import unittest
 import zipfile
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
@@ -152,35 +152,6 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.ch["shared_ch"].messages), 2)
         self.bot.settings.set(7, "skills_off", json.dumps(["plan-review"]))
         self.assertEqual(admin.skills_for(self.bot, 7), [])
-
-    async def test_setup_twice(self):
-        """/setup は何度実行しても、チャンネルを重複して作らない。"""
-        self.bot.store.run("DELETE FROM meta")
-        post = patch.object(admin.welcome, "post", AsyncMock())
-        post.start()
-        self.addCleanup(post.stop)
-        made = {}
-        role = MagicMock(id=900, mention="@管理者")
-        category = MagicMock(id=901)
-
-        async def create(name, **kw):
-            c = Chan(self.g)
-            c.get_partial_message = self.partial(c)
-            made[c.id] = c
-            return c
-        category.create_text_channel = AsyncMock(side_effect=create)
-        self.bot.get_channel = lambda n: made.get(n) or (category if n == 901 else None)
-        i = press(True)
-        i.guild.get_role = lambda n: role if n == 900 else None
-        i.guild.create_role = AsyncMock(return_value=role)
-        i.guild.create_category = AsyncMock(return_value=category)
-        i.user.add_roles = AsyncMock()
-        setup = self.bot.tree.get_command("setup")
-        await setup.callback(i)
-        await setup.callback(i)
-        self.assertEqual(len(made), 3)
-        i.guild.create_role.assert_awaited_once()
-        self.assertEqual([len(c.messages) for c in made.values()], [1, 1, 0])
 
     def test_commands_and_panel(self):
         for c in self.bot.tree.get_commands():

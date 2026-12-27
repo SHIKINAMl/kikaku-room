@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, assets, docs_sync, roles, topics, tracker, welcome
+from . import admin, ai, assets, docs_sync, roles, server, topics, tracker
 from . import config as config_module
 from .agent import Setup, Turn
 from .common import Common
@@ -27,6 +27,8 @@ FILES = Path(__file__).parent / "repo_files"
 PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
     manage_threads=True, manage_channels=True, manage_roles=True, manage_messages=True, embed_links=True,
+    # ここから下は、ほかの人に禁止するために必要（自分が持つ権限しか変えられない）。ボット自身は使わない
+    create_private_threads=True, create_instant_invite=True, mention_everyone=True,
     attach_files=True, read_message_history=True)
 
 
@@ -39,7 +41,7 @@ def overwrites(guild, me, viewer, member, lead) -> dict[str, dict]:
     O = discord.PermissionOverwrite
     see = dict(view_channel=True, read_message_history=True, send_messages=False, send_messages_in_threads=False,
                create_public_threads=False, create_private_threads=False)
-    say_ = {**see, "send_messages": True, "send_messages_in_threads": True, "create_public_threads": True, "attach_files": True}
+    say_ = {**see, "send_messages": True, "send_messages_in_threads": True, "create_public_threads": True, "attach_files": True, "embed_links": True}
     base = {guild.default_role: O(view_channel=False), viewer: O(**see),
             me: O(view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
                   manage_threads=True, manage_messages=True, embed_links=True, attach_files=True, read_message_history=True)}
@@ -50,6 +52,7 @@ class Bot(discord.Client):
     def __init__(self, cfg, store: Store):
         intents = discord.Intents.default()
         intents.message_content = True
+        intents.members = True   # 新しく入った人に気づくため
         super().__init__(intents=intents, allowed_mentions=QUIET)
         self.cfg, self.store = cfg, store
         self.guild_id = cfg.guild_id
@@ -63,7 +66,7 @@ class Bot(discord.Client):
         self.patrol: asyncio.Task | None = None
         register(self)
         admin.register(self)
-        welcome.register(self)
+        server.register(self)
 
     # ---- 権限 ----
     def space(self, category_id) -> Workspace:
@@ -276,13 +279,22 @@ class Bot(discord.Client):
             await self.sync_commands()
             log.info("%s で使えるようになりました。", guild.name)
         if guild.id == self.guild_id:
-            await welcome.try_post(self, guild)
+            await server.try_prepare(self, guild)
+
+    async def on_member_join(self, member):
+        if member.guild.id == self.guild_id:
+            await server.arrived(self, member)
+
+    async def on_member_remove(self, member):
+        if member.guild.id == self.guild_id:
+            await server.left(self, member)
 
     async def on_ready(self):
         log.info("%s が起動しました（%s）", NAME, self.user)
         # 起動していない間に招待された場合も、ここで案内を出す
         if guild := self.get_guild(self.guild_id or 0):
-            await welcome.try_post(self, guild)
+            await server.try_prepare(self, guild)
+            await server.catch_up(self, guild)
         if not self.patrol:
             self.patrol = asyncio.create_task(self.watch())
 
@@ -488,8 +500,12 @@ def register(bot: Bot):
         if user.bot:
             raise Refuse("ボットは追加できません。")
         p = store.project(category_id)
-        if p["confirmed"]:
+        # まとめ役が決まるまでは、企画を作った人たちで集められるようにする
+        if p["confirmed"] or not bot.is_member(i.user, p):
             bot.need_lead(i.user, category_id)
+        common = int(store.meta("member_role") or 0)
+        if common and not bot.has_role(user, common):
+            raise Refuse(f"{user.display_name} さんは、まだサーバーの参加を承認されていません。管理者が <#{store.meta('requests_ch')}> で承認してから追加してください。")
         await i.response.defer()
         await user.add_roles(i.guild.get_role(p["viewer_role" if view_only else "member_role"]))
         if not view_only:
@@ -629,7 +645,7 @@ def main():
     except discord.LoginFailure:
         raise SystemExit("Discordにログインできません。.env の DISCORD_TOKEN を確認してください。") from None
     except discord.PrivilegedIntentsRequired:
-        raise SystemExit("Developer Portal の Bot ページで Message Content Intent をオンにしてください。") from None
+        raise SystemExit("Developer Portal の Bot ページで Message Content Intent と Server Members Intent を両方オンにしてください。") from None
 
 
 if __name__ == "__main__":

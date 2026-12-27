@@ -5,7 +5,7 @@ import logging
 import discord
 from discord import app_commands
 
-from . import welcome
+from . import server
 from .common import make_skill, read_upload
 from .settings import COMMON, SPECS, clean
 from .ui import QUIET, Modal, field, say, text_file
@@ -57,6 +57,8 @@ async def changed(bot, i, scope: int, what: str, edit: bool = False) -> None:
             await channel.send(f"🕘 **{where}**　{what}（{i.user.display_name}）"[:1900], allowed_mentions=QUIET)
         if scope == COMMON:
             await refresh_panel(bot)
+            if what.startswith(SPECS["join"].label):
+                await server.write_welcome(bot, i.guild)
     except discord.HTTPException:
         log.exception("管理チャンネルの更新に失敗")
 
@@ -231,39 +233,17 @@ class ConfirmSkill(discord.ui.View):
 def register(bot) -> None:
     tree = bot.tree
 
-    @tree.command(name="setup", description="管理用のカテゴリ（設定・共通資料・変更履歴）を作る")
+    @tree.command(name="setup", description="共通のチャンネルとロールを確かめ、足りないものを作り直す")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_guild=True)
     async def setup(i: discord.Interaction):
         if not bot.is_admin(i.user):
             return await refuse(i)
         await i.response.defer(ephemeral=True)
-        store, O = bot.store, discord.PermissionOverwrite
-        role = i.guild.get_role(int(store.meta("admin_role") or 0))
-        if not role:
-            role = await i.guild.create_role(name="企画ルーム管理者")
-            store.meta("admin_role", role.id)
-            await i.user.add_roles(role)
-        look = dict(view_channel=True, read_message_history=True, send_messages=False, send_messages_in_threads=False,
-                    create_public_threads=False, create_private_threads=False)
-        me = O(view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
-               manage_threads=True, embed_links=True, attach_files=True, read_message_history=True)
-        private = {i.guild.default_role: O(view_channel=False), i.guild.me: me, role: O(**look)}
-        category = bot.get_channel(int(store.meta("admin_category") or 0))
-        if not category:
-            category = await i.guild.create_category("企画ルーム管理", overwrites=private)
-            store.meta("admin_category", category.id)
-        for key, name, topic, rules in (
-                ("settings_ch", "設定", "全企画に共通の設定（管理者だけに表示）", private),
-                ("shared_ch", "共通資料", "共通ルールとスキル（閲覧専用。全員に表示）", {i.guild.default_role: O(**look), i.guild.me: me}),
-                ("history_ch", "変更履歴", "設定やルールの変更の記録（管理者だけに表示）", private)):
-            if not bot.get_channel(int(store.meta(key) or 0)):
-                store.meta(key, (await category.create_text_channel(name, topic=topic, overwrites=rules)).id)
-        await refresh_panel(bot)
-        await bot.sync_common()
-        await welcome.post(bot, i.guild, again=True)
-        await i.followup.send(f"管理用のカテゴリを用意しました → <#{store.meta('settings_ch')}>\n"
-                              f"管理者を増やすときは、サーバーの設定で {role.mention} のロールを付けてください。", ephemeral=True)
+        await server.prepare(bot, i.guild, i.user, again=True)
+        ids = {k: bot.store.meta(k) for k in ("settings_ch", "welcome_ch", "admin_role", "member_role")}
+        await i.followup.send(f"共通のチャンネルとロールを確かめ、足りないものを作りました → <#{ids['welcome_ch']}>、<#{ids['settings_ch']}>\n"
+                              f"管理者を増やすときは、サーバーの設定で <@&{ids['admin_role']}> のロールを付けてください。", ephemeral=True, allowed_mentions=QUIET)
 
     async def scope_of(i):
         p = bot.project_of(i.channel)
