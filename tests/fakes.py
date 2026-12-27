@@ -99,7 +99,7 @@ class Role:
         self.id, self.name, self.mention = next(IDS), name, "@" + name
         self.permissions = permissions or discord.Permissions.none()
 
-    async def edit(self, permissions, reason=None): self.permissions = permissions
+    async def edit(self, reason=None, **kw): self.__dict__.update(kw)
     async def delete(self): pass
 
 
@@ -247,6 +247,10 @@ class FakeGitHub:
         self.made.append(f"{org}/{name}")
         self.private, self.gitignore = private, gitignore
         return {"full_name": f"{org}/{name}", "default_branch": "main", "private": private, "html_url": f"https://github.com/{org}/{name}"}
+
+    async def rename_repo(self, repo, name):
+        self.renamed = f"{repo.split('/')[0]}/{name}"
+        return {"full_name": self.renamed}
 
     async def start_repo(self, repo, base, files, title):
         self.files = files

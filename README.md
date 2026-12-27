@@ -77,7 +77,7 @@ GitHubのマイルストーンとして保存され、GitHubの画面で直し�
 | `/asset check` | 素材の利用条件や取り込みの漏れを確かめる |
 | `/roles` | 役割分担を見直す |
 | `/invite` | 人を追加する（見るだけにもできる） |
-| `/project new`・`link`・`list`・`archive` | 企画を作る・GitHubとつなぐ・一覧と費用・保管 |
+| `/project new`・`link`・`rename`・`list`・`archive` | 企画を作る・GitHubとつなぐ・企画やリポジトリの名前を変える・一覧と費用・保管 |
 | `/settings`・`/rules` | 設定・ルール（企画の中ではその企画、ほかでは共通） |
 | `/welcome` | 「はじめに」の案内文を変える（管理者用） |
 | `/setup` | 共通のチャンネルとロールを確かめ、足りないものを作り直す |

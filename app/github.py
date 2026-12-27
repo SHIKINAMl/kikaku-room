@@ -114,6 +114,14 @@ class GitHub:
                 raise GitHubError(422, f"{org} にリポジトリを作れません。鍵の「Administration」が Read and write か、Resource owner が {org} かを確認してください。") from None
             raise
 
+    async def rename_repo(self, repo, name):
+        try:
+            return await self.request("PATCH", f"/repos/{repo}", body={"name": name})
+        except GitHubError as e:
+            if e.status == 403:
+                raise GitHubError(422, "名前を変えられません。鍵の「Administration」が Read and write か確認してください。") from None
+            raise
+
     async def start_repo(self, repo, base, files, title) -> bool:
         """作ったばかりのリポジトリに最初のファイルを入れ、mainを保護する。保護できたら True。"""
         await self.request("PATCH", f"/repos/{repo}/git/refs/heads/{quote(base)}", body={"sha": await self._commit(repo, base, files, title)})

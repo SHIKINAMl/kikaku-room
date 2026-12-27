@@ -612,6 +612,47 @@ def register(bot: Bot):
                     "送ると、手元のスキルが決定事項や作業の重なりを確かめられます。")
         await i.followup.send(f"**{data['full_name']}**\n{text}", view=view, ephemeral=True)
 
+    @group.command(name="rename", description="企画の名前や、GitHubのリポジトリの名前を変える")
+    @app_commands.describe(name="新しい企画の名前（Discordのカテゴリとロール）", repo="新しいリポジトリの名前（半角。管理者用）")
+    async def rename(i: discord.Interaction, name: app_commands.Range[str, 1, 50] | None = None, repo: app_commands.Range[str, 1, 80] | None = None):
+        category_id = here(i, bot.need_lead)
+        if not name and not repo:
+            raise Refuse("`name` か `repo` のどちらかに、新しい名前を入れてください。")
+        await i.response.defer(ephemeral=True)
+        p, lines = store.project(category_id), []
+        if name:
+            lines.append(f"- 企画: **{p['name']}** → **{name}**")
+        if repo:
+            old = bot.need_repo(category_id)["repo"]
+            repo = await check_repo(bot, i.user, repo)
+            if old.split("/")[0].lower() != bot.cfg.github_org.lower():
+                raise Refuse(f"ここから変えられるのは、{bot.cfg.github_org} にあるリポジトリだけです。`{old}` はGitHubの画面で変えてください。")
+            lines.append(f"- リポジトリ: **{old}** → **{bot.cfg.github_org}/{repo}**\n  古いURLは新しい名前に転送されます。古い名前で別のリポジトリを作ると、転送は止まります。")
+
+        async def go(i):
+            await i.response.edit_message(content="変えています…", view=None)
+            async with bot.locks[category_id, "issue"]:   # 見回りと行き違わないように
+                if repo:
+                    data = await bot.github.rename_repo(bot.need_repo(category_id)["repo"], repo)
+                    await tracker.renamed(bot, category_id, data["full_name"])
+            done = [f"リポジトリを `{data['full_name']}` に変えました。"] if repo else []
+            if name:
+                store.set_project(category_id, name=name, board_hash=None)
+                await roles.refresh(bot, category_id)
+                try:
+                    # Discordは短い間に何度も名前を変えられないので、長く待たされるときは切り上げる
+                    async with asyncio.timeout(30):
+                        for key, label in (("viewer_role", "見るだけ"), ("member_role", "メンバー"), ("lead_role", "まとめ役")):
+                            if role := i.guild.get_role(p[key]):
+                                await role.edit(name=f"{name}-{label}")
+                        await bot.get_channel(category_id).edit(name=name)
+                    done.append(f"企画の名前を **{name}** に変えました。")
+                except TimeoutError:
+                    done.append("Discordの回数制限で、カテゴリかロールの名前がまだ変わっていません。10分ほどたってから、もう一度実行してください。")
+            await tracker.board(bot, category_id)
+            await say(i, "\n".join(done))
+        await say(i, "次のように変えます。\n" + "\n".join(lines), view=SafeView().button("変える", go, GREEN))
+
     @group.command(name="list", description="企画の一覧と今月の費用")
     async def list_(i: discord.Interaction):
         lines = [f"{'🗄️' if p['archived'] else '📁'} {p['name']}　${store.used(p['category_id']):.2f} / ${bot.settings.number(p['category_id'], 'monthly_limit'):.0f}"

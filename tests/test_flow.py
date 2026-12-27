@@ -194,6 +194,39 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         text = self.ch("progress_ch").text()
         self.assertEqual((text.count("名前が `o/r` から"), text.count("公開されました")), (1, 1))
 
+    async def test_rename_from_discord(self):
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, github_org="team")
+        await (await self.cmd("project new", self.boss, None, "旧名", "old")).click("作る")
+        self.c = self.store.projects()[0]["category_id"]
+        plan = self.ch("plan_ch")
+        await self.cmd("invite", self.boss, plan, self.taro)
+        self.assertIn("まとめ役か管理者", (await self.cmd("project rename", self.taro, plan, "新名")).said)
+        self.assertIn("どちらか", (await self.cmd("project rename", self.boss, plan)).said)
+        i = await self.cmd("project rename", self.boss, plan, "新名", "New Game")
+        self.assertIn("**team/old** → **team/new-game**", i.said)
+        self.assertEqual(self.p()["name"], "旧名")
+        done = await i.click("変える")
+        self.assertIn("変えました", done.said)
+        self.assertEqual((self.p()["name"], self.p()["repo"]), ("新名", "team/new-game"))
+        self.assertEqual(self.g.channels[self.c].name, "新名")
+        self.assertIn("新名-まとめ役", [r.name for r in self.g.roles.values()])
+        # まとめ役は企画の名前だけ変えられ、リポジトリは管理者だけ
+        self.taro.roles.append(self.g.get_role(self.p()["lead_role"]))
+        self.assertIn("管理者だけ", (await self.cmd("project rename", self.taro, plan, repo="x")).said)
+        await (await self.cmd("project rename", self.taro, plan, "三つ目")).click("変える")
+        self.assertEqual((self.p()["name"], self.p()["repo"]), ("三つ目", "team/new-game"))
+        # 企画用のOrganizationの外にあるリポジトリは変えない
+        self.store.set_project(self.c, repo="someone/else")
+        self.assertIn("GitHubの画面で", (await self.cmd("project rename", self.boss, plan, repo="x")).said)
+
+    async def test_renamed_notice_once(self):
+        await self.start()
+        await tracker.renamed(self.bot, self.c, "o/next")
+        self.gh.renamed = "o/next"
+        await self.go_poll()
+        self.assertEqual(self.ch("progress_ch").text().count("名前が `o/r` から"), 1)
+        self.assertIn("git remote set-url origin https://github.com/o/next.git", self.ch("progress_ch").text())
+
     async def test_channels_without_forum(self):
         self.g.forum = False
         await self.start(link=False)
