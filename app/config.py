@@ -15,14 +15,15 @@ def _number(name: str, default, kind):
 @dataclass(frozen=True)
 class Config:
     discord_token: str
-    guild_id: int | None   # 空なら、参加しているサーバーを自動で使う
     data_dir: Path
-    model_plan: str
-    model_work: str
-    monthly_limit: float   # 企画ごとの月の上限（ドル）
-    total_limit: float     # 全企画を合わせた月の上限（ドル）
-    turn_limit: float      # 1回の依頼の上限（ドル）
-    wait_minutes: int      # 許可・質問の返事を待つ時間
+    guild_id: int | None = None      # 空なら、参加しているサーバーを自動で使う
+    github_token: str = ""           # 空なら、GitHub連携なしで動く
+    model_light: str = "claude-haiku-5-5"
+    model_deep: str = "claude-sonnet-5-6"
+    total_limit: float = 30.0        # 全企画を合わせた月の上限（ドル）
+    monthly_limit: float = 10.0      # 企画ごとの月の上限（ドル）
+    turn_limit: float = 0.5          # 1回の上限（ドル）
+    wait_minutes: int = 60           # 質問の返事を待つ時間
 
 
 def load() -> Config:
@@ -31,15 +32,17 @@ def load() -> Config:
         raise SystemExit(f".env の {' と '.join(missing)} が空です。README の「準備」を見て設定してください。")
     config = Config(
         discord_token=os.environ["DISCORD_TOKEN"].strip(),
+        github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
         guild_id=_number("GUILD_ID", None, int),
         data_dir=Path(os.environ.get("DATA_DIR", "/data")),
-        model_plan=os.environ.get("MODEL_PLAN") or "claude-haiku-5-5",
-        model_work=os.environ.get("MODEL_WORK") or "claude-sonnet-5-6",
-        monthly_limit=_number("MONTHLY_LIMIT_USD", 10.0, float),
-        total_limit=_number("TOTAL_LIMIT_USD", 30.0, float),
-        turn_limit=_number("TURN_LIMIT_USD", 2.0, float),
-        wait_minutes=_number("WAIT_MINUTES", 60, int),
+        model_light=os.environ.get("MODEL_LIGHT") or Config.model_light,
+        model_deep=os.environ.get("MODEL_DEEP") or Config.model_deep,
+        total_limit=_number("TOTAL_LIMIT_USD", Config.total_limit, float),
+        monthly_limit=_number("MONTHLY_LIMIT_USD", Config.monthly_limit, float),
+        turn_limit=_number("TURN_LIMIT_USD", Config.turn_limit, float),
+        wait_minutes=_number("WAIT_MINUTES", Config.wait_minutes, int),
     )
-    # Claudeが実行するコマンドに、Discordのトークンを引き継がせない
+    # Claudeを動かすプログラムに、DiscordとGitHubの鍵を引き継がせない
     os.environ.pop("DISCORD_TOKEN", None)
+    os.environ.pop("GITHUB_TOKEN", None)
     return config

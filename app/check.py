@@ -37,7 +37,12 @@ async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
                             + "\n   ".join(f"{i}  {n}" for i, n in names.items())))
         else:
             results.append((True, f"使うサーバー: {names[cfg.guild_id] if cfg.guild_id else next(iter(names.values()))}"))
-    for model in dict.fromkeys((cfg.model_plan, cfg.model_work)):
+    if cfg.github_token:
+        status, me = await get(session, "https://api.github.com/user", {"Authorization": f"Bearer {cfg.github_token}", "User-Agent": "kikaku-room"})
+        results.append((status == 200, f"GitHubの鍵: {me['login']}" if status == 200 else f"GitHubの鍵が使えません（{status}）。GITHUB_TOKEN を確認してください。"))
+    else:
+        results.append((True, "GitHubの鍵: なし（企画と役割分担だけ使えます）"))
+    for model in dict.fromkeys((cfg.model_light, cfg.model_deep)):
         status, _ = await get(session, CLAUDE + model, {"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         problem = {401: "APIキーが使えません。ANTHROPIC_API_KEY を確認してください。",
                    404: f"モデル {model} が見つかりません。"}.get(status, f"Claude APIのエラー（{status}）。")

@@ -1,5 +1,5 @@
 FROM python:3.13-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git nodejs npm ripgrep curl \
+RUN apt-get update && apt-get install -y --no-install-recommends git ripgrep ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 1000 bot && mkdir -p /data/home && chown -R bot:bot /data
 WORKDIR /srv

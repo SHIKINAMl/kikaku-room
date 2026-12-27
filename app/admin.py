@@ -7,7 +7,7 @@ from discord import app_commands
 
 from .common import make_skill, read_upload
 from .settings import COMMON, SPECS, clean
-from .ui import QUIET
+from .ui import QUIET, Modal, field, say, text_file
 
 log = logging.getLogger(__name__)
 HERE = "共通に合わせる"
@@ -34,12 +34,11 @@ def allowed(bot, user, scope: int, admin: bool = False) -> bool:
     if bot.is_admin(user):
         return True
     p = bot.store.project(scope) if scope != COMMON else None
-    return bool(p) and not admin and not p["archived"] and bot.is_dev(user, p)
+    return bool(p) and not admin and not p["archived"] and bot.is_lead(user, p)
 
 
 async def refuse(i, text="この操作をする権限がありません。"):
-    send = i.followup.send if i.response.is_done() else i.response.send_message
-    await send(text, ephemeral=True)
+    await say(i, text)
 
 
 async def changed(bot, i, scope: int, what: str, edit: bool = False) -> None:
@@ -71,32 +70,6 @@ async def refresh_panel(bot) -> None:
     except discord.NotFound:
         message = await channel.send(embed=panel_embed(bot, COMMON), view=view)
         bot.store.meta("panel_msg", message.id)
-
-
-class Modal(discord.ui.Modal):
-    """入力欄を並べた画面。送信すると done(interaction, 値の一覧) を呼ぶ。"""
-
-    def __init__(self, title: str, fields: list[discord.ui.TextInput], done):
-        super().__init__(title=title[:45])
-        self.fields, self.done = fields, done
-        for f in fields:
-            self.add_item(f)
-
-    async def on_submit(self, i):
-        try:
-            await self.done(i, [f.value for f in self.fields])
-        except ValueError as e:
-            await refuse(i, f"⚠️ {e}")
-
-    async def on_error(self, i, error):
-        log.error("入力の処理に失敗", exc_info=error)
-        await refuse(i, "うまくいきませんでした。ボットのログを確認してください。")
-
-
-def field(label, default="", *, long=False, required=True, limit=4000, hint=""):
-    return discord.ui.TextInput(label=label[:45], default=default or None, required=required, max_length=limit,
-                                placeholder=hint[:100] or None,
-                                style=discord.TextStyle.paragraph if long else discord.TextStyle.short)
 
 
 class PanelView(discord.ui.View):
@@ -159,8 +132,7 @@ async def open_setting(bot, i, scope: int, key: str) -> None:
         await save(i, None if not text and (scope != COMMON or spec.number) else text)
     empty = "空にすると共通に合わせます" if scope != COMMON else "空にすると最初の値に戻ります" if spec.number else ""
     await i.response.send_modal(Modal(spec.label, [field(
-        spec.label, s.own(scope, key) or (s.get(scope, key) if scope == COMMON else ""), long=not spec.number,
-        required=False, limit=20 if spec.number else 1000, hint=empty or spec.help)], done))
+        spec.label, s.own(scope, key) or (s.get(scope, key) if scope == COMMON else ""), required=False, limit=20, hint=empty or spec.help)], done))
 
 
 async def open_rules(bot, i, scope: int) -> None:
@@ -179,9 +151,9 @@ async def open_rules(bot, i, scope: int) -> None:
         else:
             await bot.space(scope).set_rules(values[0])
         await changed(bot, i, scope, "ルールを変更")
-        await (bot.sync_common() if scope == COMMON else bot.sync_docs(bot.store.project(scope)))
+        await (bot.sync_common() if scope == COMMON else bot.sync_docs(scope))
     await i.response.send_modal(Modal("共通ルール" if scope == COMMON else "この企画のルール", [field(
-        "ルール", old, long=True, required=False, hint="例: 返事は敬語で。新しいライブラリを入れる前に必ず相談する。")], done))
+        "ルール", old, long=True, required=False, hint="例: 返事は敬語で。仕様を変えるときは必ず理由も残す。")], done))
 
 
 async def open_skill(bot, i, name: str = "") -> None:
@@ -331,7 +303,6 @@ def register(bot) -> None:
         lines += [f"⚠️ {n}" for n in skill.notes]
         if skill.files:
             lines.append("ほかのファイル: " + "、".join(skill.files)[:500])
-        from .ui import text_file
         await i.followup.send("\n".join(lines)[:1900], file=text_file(skill.text(), "SKILL.md"),
                               view=ConfirmSkill(bot, skill), ephemeral=True)
 

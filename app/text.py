@@ -1,6 +1,7 @@
-"""Discordの文字数制限に合わせた整形。"""
+"""Discordの文字数制限に合わせた整形と、文字の比べ方。"""
 import difflib
-from pathlib import Path
+import re
+import unicodedata
 
 
 def split(text: str, limit: int = 1900) -> list[str]:
@@ -27,27 +28,29 @@ def _push(cur, line, chunks, fence, room):
     return (f"{cur}\n{line}" if cur else line), chunks
 
 
-def code(text: str, lang: str = "") -> str:
-    return f"```{lang}\n{text.replace('```', '`​``')}\n```"
+def cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def edit_preview(tool: str, data: dict, root: Path) -> str:
-    """編集を許可する前に見せる差分。"""
-    path = data.get("file_path", "")
-    if tool == "Edit":
-        old, new = data.get("old_string", ""), data.get("new_string", "")
-    else:
-        target, old, new = root / path, "", data.get("content", "")
-        try:
-            old = target.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            pass
-    lines = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=3)
-    return "\n".join(list(lines)[2:]) or "（変更なし）"
+def _plain(text: str) -> str:
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text).lower())
 
 
-def short_path(path: str, root: Path) -> str:
-    try:
-        return str(Path(path).relative_to(root))
-    except ValueError:
-        return path
+def similarity(a: str, b: str) -> float:
+    """題名の近さ（0〜1）。2文字ずつの重なりと、並びの近さの大きいほう。"""
+    a, b = _plain(a), _plain(b)
+    if not a or not b:
+        return 0.0
+    pa, pb = ({s[i:i + 2] for i in range(max(len(s) - 1, 1))} for s in (a, b))
+    return max(2 * len(pa & pb) / (len(pa) + len(pb)), difflib.SequenceMatcher(None, a, b).ratio())
+
+
+def areas_of(text: str) -> list[str]:
+    """「触る場所」を1つずつに分ける。"""
+    return list(dict.fromkeys(p.strip().strip("`").strip("/") for p in re.split(r"[\n,、，]", text) if p.strip(" `/")))[:30]
+
+
+def same_place(a: str, b: str) -> bool:
+    """同じ場所か、片方がもう片方のフォルダの中か。"""
+    a, b = a.lower(), b.lower()
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/") or a.endswith("/" + b) or b.endswith("/" + a)

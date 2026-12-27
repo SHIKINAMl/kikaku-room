@@ -1,0 +1,384 @@
+"""企画の作成から、役割分担、Issue、着手、重なり、結果の報告までを通しで確かめる。"""
+import json
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import discord
+
+from app import ai, roles, topics, tracker
+from app.bot import Bot
+from app.config import Config
+from app.store import Store, now
+from app.text import areas_of, same_place, similarity, split
+from app.ui import HANDLERS, explain_error
+from tests.fakes import FakeGitHub, Guild, Msg, Press, Thread, User
+
+DRAFT = {"title": "ジャンプで壁をすり抜ける", "kind": "bug", "what": "すり抜ける", "why": "進めなくなる", "done": ["すり抜けない"],
+         "areas": ["Assets/Scripts/Player"], "role": "プログラム", "rest": []}
+
+
+class FlowTest(unittest.IsolatedAsyncioTestCase):
+    forum = True
+
+    async def asyncSetUp(self):
+        self.g = Guild(self.forum)
+        self.bot = Bot(Config("x", Path(tempfile.mkdtemp()), 1, "t"), Store(":memory:"))
+        self.bot.github = self.gh = FakeGitHub()
+        self.bot.get_channel, self.bot.fetch_channel = self.g.channels.get, self.g.fetch_channel
+        self.bot._connection.user = types.SimpleNamespace(id=1, mention="@bot")
+        self.replies = []
+        self.asked = []
+
+        async def ask(model, system, material, budget):
+            self.asked.append((model, system, material))
+            return self.replies.pop(0) if self.replies else "{}", 0.001
+        for p in (patch.object(ai, "ask", ask), patch.object(Bot, "push_docs", AsyncMock()), patch("discord.Thread", Thread)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.boss, self.taro, self.hana, self.out = User("管理", True), User("太郎"), User("花子"), User("部外者")
+        for u in (self.boss, self.taro, self.hana, self.out):
+            self.g.users[u.id] = u
+        self.store = self.bot.store
+
+    async def cmd(self, name, user, channel, *args, **kw):
+        c = self.bot.tree
+        for part in name.split():
+            c = c.get_command(part)
+        i = Press(user, self.g, channel, self.bot)
+        try:
+            await c.callback(i, *args, **kw)
+        except Exception as e:
+            await explain_error(i, e)
+        return i
+
+    async def press(self, act, user, b=0, channel=None):
+        i = Press(user, self.g, channel or self.ch("roles_ch"), self.bot)
+        try:
+            await HANDLERS[act](self.bot, i, self.c, b)
+        except Exception as e:
+            await explain_error(i, e)
+        return i
+
+    def p(self): return self.store.project(self.c)
+    def ch(self, key): return self.g.channels[self.p()[key]]
+    def issue(self, n): return self.store.issue(self.c, n)
+
+    async def start(self, link=True):
+        await self.cmd("project new", self.boss, None, "ゲーム")
+        self.c = self.store.projects()[0]["category_id"]
+        for u in (self.taro, self.hana):
+            await self.cmd("invite", self.boss, self.ch("plan_ch"), u)
+        self.store.set_project(self.c, lead_id=self.boss.id, sheet="プログラム: 太郎、花子")
+        fix = await self.press("role_fix", self.boss)
+        await fix.click("仮で始める")
+        if link:
+            i = await self.cmd("project link", self.boss, self.ch("plan_ch"), "https://github.com/o/r")
+            self.linked = await i.click("つなぐ")
+            for u, login in ((self.taro, "taro"), (self.hana, "hana")):
+                await self.cmd("github", u, self.ch("plan_ch"), login)
+
+    async def topic(self, user=None, kind="bug_ch"):
+        """話題を立てて、Issueにするところまで。"""
+        thread = self.g.add(Thread(self.ch(kind), "すり抜け"))
+        m = Msg(thread, "壁をすり抜ける", user or self.hana)
+        m.id = thread.id
+        thread.messages.append(m)
+        self.replies.insert(0, '{"questions":["毎回起きますか？"]}') if kind == "bug_ch" else None
+        await self.bot.on_message(m)
+        return thread
+
+    async def make_issue(self, **change):
+        thread = await self.topic()
+        self.replies.append(json.dumps({**DRAFT, **change}, ensure_ascii=False))
+        i = await self.press("topic_issue", self.hana, thread.id, thread)
+        done = await i.click("登録する")
+        self.assertIn("登録しました", done.said)
+        return max(self.gh.items), thread
+
+    async def go_poll(self):
+        await self.bot.visit(self.c, 0)
+
+    # ---- 役割分担 ----
+    async def test_roles_phase(self):
+        await self.cmd("project new", self.boss, None, "ゲーム")
+        self.c = self.store.projects()[0]["category_id"]
+        self.assertIsNone(self.p()["bug_ch"])
+        self.assertEqual([c.name for c in self.g.channels.values() if c.category_id == self.c], ["役割分担", "企画", "資料"])
+        self.assertIn("メンバーだけ", (await self.press("role_self", self.taro)).said)
+        await self.cmd("invite", self.boss, self.ch("plan_ch"), self.taro)
+        i = await self.press("role_self", self.taro)
+        self.assertIn("保存しました", (await i.fill("敵を作る", "Unity", "週5時間", "")).said)
+        self.replies.append('{"sheet":[{"area":"プログラム","people":["太郎","いない人"]},{"area":"動作確認","people":[]}],"lead":"太郎","comments":["絵の担当がいません"]}')
+        await self.press("role_draft", self.taro)
+        self.assertEqual(self.p()["sheet"], "プログラム: 太郎\n動作確認: 募集中")
+        self.assertIn("敵を作る", self.asked[-1][2])
+        self.assertIn("置き換えますか", (await self.press("role_draft", self.taro)).said)
+        self.assertIn("先に「まとめ役", (await self.press("role_fix", self.taro)).said)
+        i = await self.press("role_edit", self.taro)
+        self.assertIn("形で", (await i.fill("自由な文", "", "")).said)
+        await i.fill("プログラム：太郎, 山田 花子\n絵: ", "週1回", "3日で代理が進める")
+        self.assertIn("山田 花子", self.p()["sheet"])
+        self.store.set_project(self.c, lead_id=self.taro.id)
+        await self.press("role_ok", self.taro)
+        i = await self.press("role_fix", self.taro)
+        self.assertIn("管理", i.said)
+        self.assertIsNone(self.p()["bug_ch"])
+        await i.click("仮で始める")
+        self.assertTrue(self.p()["confirmed"] and self.p()["bug_ch"] and self.p()["progress_ch"])
+        self.assertTrue(self.bot.is_lead(self.taro, self.p()))
+        doc = self.bot.space(self.c).documents()["docs/役割分担.md"]
+        for text in ("**まとめ役:** 太郎", "募集中", "3日で代理", "仮の分担"):
+            self.assertIn(text, doc)
+
+    async def test_channels_without_forum(self):
+        self.g.forum = False
+        await self.start(link=False)
+        m = Msg(self.ch("bug_ch"), "落ちる", self.hana)
+        await self.bot.on_message(m)
+        self.assertEqual(self.store.one("SELECT kind FROM topics")["kind"], "bug")
+        i = await self.press("topic_issue", self.hana, 1, self.ch("bug_ch"))
+        self.assertIn("つながっていません", i.said)
+
+    async def test_overwrites(self):
+        await self.start(link=False)
+        look, talk = self.ch("progress_ch").overwrites, self.ch("plan_ch").overwrites
+        member, viewer = (self.g.get_role(self.p()[k]) for k in ("member_role", "viewer_role"))
+        self.assertFalse(look[member].send_messages or talk[viewer].send_messages or look[self.g.default_role].view_channel)
+        self.assertTrue(talk[member].send_messages)
+
+    # ---- Issue ----
+    async def test_bug_to_result(self):
+        """報告 → Issue → 着手 → PR → マージ → まだ → もう一度 → 完了。"""
+        await self.start()
+        n, thread = await self.make_issue()
+        self.assertIn("毎回起きますか", thread.text())
+        self.assertIn("担当の候補: 太郎、花子", thread.text())
+        self.assertIn("https://discord.com/channels/", self.gh.items[n]["body"])
+        self.assertNotIn("花子", self.gh.items[n]["body"])
+        i = await self.press("claim", self.taro, n, thread)
+        self.assertIn("担当になりました", (await i.fill("Assets/Scripts/Player")).said)
+        self.assertEqual(self.gh.items[n]["assignees"], [{"login": "taro"}])
+        self.assertIn("対応中です", (await self.press("claim", self.hana, n, thread)).said)
+        self.assertIn("別の人", (await self.press("checker", self.taro, n, thread)).said)
+        pr = self.gh.new_pull("直した", "taro", f"{n}-fix", f"Closes #{n}\n<!-- x -->\n確認方法: 飛ぶ <@1>", draft=True)
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["status"], tracker.WORKING)
+        pr["draft"] = False
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["status"], tracker.REVIEW)
+        self.gh.merge(pr, closes=n)
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["status"], tracker.CHECK)
+        self.assertIn(f"<@{self.hana.id}> **対応が入りました", thread.text())
+        self.assertIn("確認方法: 飛ぶ", thread.text())
+        self.assertNotIn("<@1>", thread.text())
+        i = await self.press("not_fixed", self.hana, n, thread)
+        await i.fill("2回目ですり抜ける")
+        self.assertEqual((self.gh.items[n]["state"], self.issue(n)["status"]), ("open", tracker.WORKING))
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["status"], tracker.WORKING)
+        # 見回りの間に、作成からマージまで終わったPR
+        self.gh.merge(self.gh.new_pull("直した2", "taro", "x", f"Fixes #{n}"), closes=n)
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["status"], tracker.CHECK)
+        await self.press("fixed", self.hana, n, thread)
+        self.assertEqual(self.issue(n)["status"], tracker.DONE)
+        before = len(thread.messages)
+        await self.go_poll()
+        self.assertEqual(len(thread.messages), before)
+
+    async def test_similar_and_public(self):
+        self.gh.private = False
+        await self.cmd("project new", self.boss, None, "公開")
+        self.c = self.store.projects()[0]["category_id"]
+        self.assertIn("管理者だけ", (await self.cmd("project link", self.taro, self.ch("plan_ch"), "o/r")).said)
+        i = await self.cmd("project link", self.boss, self.ch("plan_ch"), "o/r")
+        self.assertIn("公開リポジトリ", i.said)
+        await i.click("文書は送らず")
+        self.assertEqual((self.p()["public"], self.p()["push_docs"]), (1, 0))
+        self.store.run("INSERT INTO issues(category_id,number,title,url) VALUES(?,?,?,?)", self.c, 50, "ジャンプすると壁をすり抜ける", "u")
+        thread = self.g.add(Thread(self.ch("plan_ch"), "x"))
+        self.replies.append(json.dumps(DRAFT, ensure_ascii=False))
+        i = await self.press("topic_issue", self.boss, thread.id, thread)
+        self.assertIn("似たIssue", i.said)
+        self.assertIn("誰でも見られます", i.said)
+        edit = await i.click("直す")
+        shown = await edit.fill("別の題名", "本文", "a、b")
+        self.assertIn("別の題名", shown.said)
+        self.assertNotIn("似たIssue", shown.said)
+        self.assertIn("展示会向け: はい", [b.label for b in (await shown.click("展示会向け")).view.children])
+
+    async def test_limits_and_overlap(self):
+        await self.start()
+        numbers = [(await self.make_issue(title=t, areas=[a]))[0] for t, a in (
+            ("敵の動き", "Assets/Enemy"), ("得点の表示", "Assets/UI/Score.cs"), ("音量の設定", "Assets/UI"), ("題名画面", "Title"))]
+        for n, area in zip(numbers[:2], ("Assets/Enemy", "Assets/UI/Score.cs")):
+            await (await self.press("claim", self.taro, n)).fill(area)
+        self.assertIn("2件まで", (await self.press("claim", self.taro, numbers[3])).said)
+        await (await self.press("claim", self.hana, numbers[2])).fill("Assets/UI")
+        thread = self.g.channels[self.issue(numbers[2])["thread_id"]]
+        self.assertIn("場所が重なっています", thread.text())
+        # GitHub側で先に担当が付いた場合
+        self.gh.items[numbers[3]]["assignees"] = [{"login": "other"}]
+        self.assertIn("GitHubで other", (await (await self.press("claim", self.hana, numbers[3])).fill("")).said)
+        # 手放す
+        self.assertIn("だけです", (await self.press("release", self.hana, numbers[0])).said)
+        await self.press("release", self.taro, numbers[0])
+        self.assertEqual((self.issue(numbers[0])["status"], self.gh.items[numbers[0]]["assignees"]), (tracker.OPEN, []))
+
+    async def test_github_side_changes(self):
+        await self.start()
+        n, thread = await self.make_issue()
+        self.gh.items[n]["assignees"] = [{"login": "Taro"}]
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["assignee_id"], self.taro.id)
+        await self.gh.comment("r", n, "始めます\n触る場所: a.cs, b.cs")
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["areas"], "a.cs\nb.cs")
+        self.gh.new_pull("別の人のPR", "hana", "y", f"Closes #{n}")
+        await self.go_poll()
+        self.assertIn("別のPRを出しています", thread.text())
+        self.gh.items[n]["assignees"] = []
+        await self.go_poll()
+        self.assertIsNone(self.issue(n)["assignee_id"])
+        self.gh.new_issue("GitHubで作った")
+        await self.go_poll()
+        self.assertIn("GitHubで作った", self.ch("progress_ch").text())
+        self.gh.items[n]["state"] = "closed"
+        await self.go_poll()
+        self.assertEqual(self.issue(n)["status"], tracker.DONE)
+
+    async def test_branches(self):
+        await self.start()
+        feed = self.ch("progress_ch")
+        self.gh.push("1-a", "taro", "src/x.cs", "package-lock.json")
+        self.gh.push("2-b", "hana", "src/x.cs", "package-lock.json", behind=25)
+        self.gh.push("kikaku-room", "bot", "src/x.cs")
+        await self.go_poll()
+        self.assertEqual(feed.text().count("同じファイルを変えています"), 1)
+        self.assertNotIn("package-lock", feed.text())
+        self.assertIn("25件遅れています", feed.text())
+        await self.go_poll()
+        self.assertEqual(feed.text().count("同じファイルを変えています"), 1)
+        i = await self.cmd("use", self.hana, self.ch("plan_ch"), "src")
+        self.assertIn("作業中のブランチでも変わっています", i.said)
+        self.assertIn("使用中です", (await self.cmd("use", self.taro, self.ch("plan_ch"), "src/x.cs")).said)
+        await self.go_poll()
+        self.assertIn("が使用中の `src`", feed.text())
+        self.assertIn("だけです", (await self.cmd("done", self.taro, self.ch("plan_ch"), "src")).said)
+        self.assertIn("空きました", (await self.cmd("done", self.hana, self.ch("plan_ch"), "src")).said)
+        self.assertIn("作業の状況", self.bot.space(self.c).read("status/作業状況.md"))
+
+    async def test_nudge(self):
+        await self.start()
+        n, thread = await self.make_issue()
+        await (await self.press("claim", self.taro, n)).fill("a")
+        self.store.set_issue(self.c, n, active_at=now() - 4 * 86400)
+        await tracker.nudge(self.bot, self.c)
+        await tracker.nudge(self.bot, self.c)
+        self.assertEqual(thread.text().count("続けますか"), 1)
+        await self.press("keep", self.taro, n, thread)
+        self.assertIsNone(self.issue(n)["nudged_at"])
+        self.store.set_issue(self.c, n, nudged_at=now() - 3 * 86400)
+        await tracker.nudge(self.bot, self.c)
+        self.assertEqual(self.issue(n)["status"], tracker.OPEN)
+
+    async def test_expo_board_report(self):
+        await self.start()
+        n, _ = await self.make_issue()
+        self.assertIn("形で", (await self.cmd("expo date", self.boss, self.ch("plan_ch"), "2月")).said)
+        self.assertIn("先に", (await self.cmd("expo mark", self.taro, self.ch("plan_ch"), n)).said)
+        await self.cmd("expo date", self.boss, self.ch("plan_ch"), "2099-02-10")
+        await self.cmd("expo mark", self.taro, self.ch("plan_ch"), n)
+        await self.go_poll()
+        self.assertTrue(self.issue(n)["expo"])
+        board = self.ch("progress_ch").get_partial_message(self.p()["board_msg"]).kw["embed"]
+        self.assertIn("残り1件 / 全1件", board.fields[0].value)
+        for k in range(100, 200):
+            self.store.run("INSERT INTO issues(category_id,number,title,url) VALUES(?,?,?,?)", self.c, k, "長" * 200, "https://github.com/o/r/issues/1")
+            self.store.run("INSERT INTO branches VALUES(?,?,?,?,?,?,?,?,?)", self.c, f"b{k}", "s", "m", "x", 1, 0, "[]", now())
+        e = tracker.board_embed(self.store, self.p())
+        self.assertTrue(len(e) <= 6000 and all(len(f.value) <= 1024 for f in e.fields))
+        self.replies.append("順調です")
+        self.assertIn("順調です", (await self.cmd("report", self.taro, self.ch("plan_ch"))).said)
+        pr = self.gh.new_pull("x", "taro", "z")
+        self.replies.append("説明です")
+        self.assertIn("説明です", (await self.press("explain", self.taro, pr["number"])).said)
+        self.assertEqual(self.asked[-1][0], "claude-sonnet-5-6")
+
+    async def test_digest_ci_and_errors(self):
+        await self.start()
+        self.store.run("INSERT OR REPLACE INTO settings VALUES(?,?,?)", self.c, "digest_hour", "0")
+        self.store.set_project(self.c, digest_day=None)
+        self.gh.push("1-a", "taro", "x")
+        self.gh.new_pull("失敗", "taro", "1-a")
+        self.gh.ci_result = "failure"
+        await self.go_poll()
+        text = self.ch("progress_ch").text()
+        self.assertIn("今日のコミット", text)
+        self.assertEqual(text.count("テストに失敗"), 1)
+        from app.github import GitHubError
+        with patch.object(self.gh, "issues", AsyncMock(side_effect=GitHubError(401))):
+            await self.go_poll()
+            await self.go_poll()
+        self.assertEqual(self.ch("progress_ch").text().count("状況を取れません"), 1)
+
+    async def test_permissions_and_budget(self):
+        await self.start()
+        n, thread = await self.make_issue()
+        for act in ("claim", "area", "checker", "topic_issue", "role_edit", "explain"):
+            self.assertIn("メンバーだけ", (await self.press(act, self.out, n)).said, act)
+        self.assertIn("まとめ役か管理者", (await self.press("skills_pr", self.taro)).said)
+        self.assertIn("99", (await self.press("skills_pr", self.boss)).said)
+        self.assertEqual(len(self.gh.files), 5)
+        self.store.add_usage(self.c, 100)
+        self.assertIn("上限", (await self.press("topic_issue", self.hana, thread.id, thread)).said)
+        await self.cmd("project archive", self.boss, self.ch("plan_ch"))
+        self.assertIn("保管済み", (await self.press("claim", self.taro, n)).said)
+
+    async def test_chat_and_deeper(self):
+        await self.start(link=False)
+        from app import bot as bot_module
+        seen = []
+
+        class T:
+            def __init__(s, ws, ui, setup, **kw): s.ws, s.ui, s.setup, s.kw = ws, ui, setup, kw
+
+            async def run(s, prompt):
+                seen.append((s.setup.model, s.kw["session_id"], prompt))
+                await s.ui.text("返事")
+                s.ws._put("docs/企画書.md", f"変更{len(seen)}")
+                return types.SimpleNamespace(session_id="S", cost=0.1, error=None)
+        plan = self.ch("plan_ch")
+        plan.messages += [Msg(plan, "前の話", self.taro)]
+        m = Msg(plan, "どう？", self.hana)
+        with patch.object(bot_module, "Turn", T):
+            await self.bot.chat(self.c, plan, m)
+            self.assertIn("[太郎] 前の話", seen[0][2])
+            self.assertIn("view", next(x for x in plan.messages if x.content == "返事").kw)
+            await self.bot.chat(self.c, plan, deep=True)
+        self.assertEqual(seen[1][:2], ("claude-sonnet-5-6", "S"))
+        self.assertIn("資料を更新", plan.text())
+        self.assertAlmostEqual(self.store.used(self.c), 0.2)
+
+
+class TextTest(unittest.TestCase):
+    def test_text(self):
+        text = "前\n```py\n" + "\n".join(f"line {n} " + "あ" * 50 for n in range(200)) + "\n```\n後\n" + "長" * 5000
+        parts = split(text)
+        self.assertTrue(all(len(p) <= 1900 and p.count("```") % 2 == 0 for p in parts))
+        self.assertEqual("".join(parts).count("長"), 5000)
+        self.assertEqual(areas_of("`a/b/`、c, c\n d"), ["a/b", "c", "d"])
+        self.assertTrue(same_place("Assets/UI", "assets/ui/a.cs") and same_place("Player.cs", "x/Player.cs"))
+        self.assertFalse(same_place("UI", "UIX") or same_place("a/b", "a/c"))
+        self.assertGreater(similarity("ジャンプで壁をすり抜ける", "ジャンプすると壁をすり抜ける"), 0.45)
+        self.assertLess(similarity("敵の動きを直す", "音量の設定画面"), 0.45)
+        self.assertEqual(roles.people("絵: 山田 花子、太郎\n音：募集中"), {"絵": ["山田 花子", "太郎"], "音": []})
+        self.assertTrue(topics.body_of(DRAFT).startswith("## 内容"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,169 @@
+"""GitHubとのやり取り。AIは使わない。"""
+import re
+from datetime import datetime
+from urllib.parse import quote
+
+import aiohttp
+
+API = "https://api.github.com"
+
+
+class GitHubError(Exception):
+    def __init__(self, status: int, message: str = ""):
+        self.status = status
+        super().__init__({
+            401: "GitHubの鍵（GITHUB_TOKEN）が使えません。期限切れかもしれません。",
+            403: "GitHubの鍵の権限が足りないか、回数の上限に達しました。",
+            404: "GitHubで見つかりません。リポジトリ名と、鍵の対象になっているかを確認してください。",
+            409: "リポジトリが空です。先にREADMEなどのファイルを1つ作ってください。",
+            422: f"GitHubに受け付けてもらえませんでした。{message[:200]}",
+            0: "GitHubにつながりませんでした。",
+        }.get(status, f"GitHubのエラー（{status}）。{message[:200]}"))
+
+
+def epoch(value: str | None) -> int:
+    return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()) if value else 0
+
+
+def linked_issue(pr: dict) -> int | None:
+    """PRがどのIssueのものか。本文の「Closes #12」か、ブランチ名「12-内容」で見分ける。"""
+    text = f"{pr.get('title') or ''}\n{pr.get('body') or ''}"
+    match = re.search(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s+#(\d+)", text, re.I)
+    return int(match.group(1)) if match else branch_issue(pr["head"]["ref"])
+
+
+def branch_issue(name: str) -> int | None:
+    match = re.match(r"(?:[\w.-]+/)?(?:issue-?)?(\d+)(?:[-_/]|$)", name, re.I)
+    return int(match.group(1)) if match else None
+
+
+class GitHub:
+    def __init__(self, token: str):
+        self.token = token
+        self.session: aiohttp.ClientSession | None = None
+        self.cache: dict[str, tuple[str, object]] = {}
+
+    async def request(self, method: str, path: str, *, params=None, body=None, raw: bool = False):
+        if not self.token:
+            raise GitHubError(401)
+        if not self.session:
+            self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        headers = {"Authorization": f"Bearer {self.token}", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "kikaku-room",
+                   "Accept": "application/vnd.github.diff" if raw else "application/vnd.github+json"}
+        key = f"{path}?{sorted((params or {}).items())}"
+        # 前回から変わっていなければ、GitHubの回数制限を使わずに済む
+        if method == "GET" and not raw and key in self.cache:
+            headers["If-None-Match"] = self.cache[key][0]
+        try:
+            async with self.session.request(method, API + path, params=params, json=body, headers=headers) as r:
+                if r.status == 304:
+                    return self.cache[key][1]
+                if raw and r.status == 200:
+                    return await r.text(errors="replace")
+                data = await r.json(content_type=None) if r.status != 204 else None
+                if r.status >= 400:
+                    raise GitHubError(r.status, str((data or {}).get("message", "")))
+                if method == "GET" and r.headers.get("ETag"):
+                    if len(self.cache) > 2000:
+                        self.cache.clear()
+                    self.cache[key] = (r.headers["ETag"], data)
+                return data
+        except (aiohttp.ClientError, TimeoutError):
+            raise GitHubError(0) from None
+
+    async def pages(self, path: str, params: dict, limit: int = 5) -> list:
+        found = []
+        for page in range(1, limit + 1):
+            data = await self.request("GET", path, params={**params, "per_page": 100, "page": page})
+            found += data
+            if len(data) < 100:
+                break
+        return found
+
+    # リポジトリ
+    async def repo(self, repo):
+        return await self.request("GET", f"/repos/{repo}")
+
+    async def branch(self, repo, name):
+        return await self.request("GET", f"/repos/{repo}/branches/{quote(name, safe='')}")
+
+    async def branches(self, repo):
+        return await self.pages(f"/repos/{repo}/branches", {})
+
+    async def compare(self, repo, base, head):
+        return await self.request("GET", f"/repos/{repo}/compare/{quote(base, safe='')}...{quote(head, safe='')}")
+
+    async def commits(self, repo, since: str):
+        return await self.pages(f"/repos/{repo}/commits", {"since": since}, 1)
+
+    # Issue
+    async def issues(self, repo, since: str | None):
+        params = {"state": "all" if since else "open", "sort": "updated", "direction": "asc"}
+        return await self.pages(f"/repos/{repo}/issues", {**params, "since": since} if since else params)
+
+    async def issue(self, repo, number):
+        return await self.request("GET", f"/repos/{repo}/issues/{number}")
+
+    async def create_issue(self, repo, title, body, labels, milestone=None):
+        data = {"title": title, "body": body, "labels": labels}
+        return await self.request("POST", f"/repos/{repo}/issues", body={**data, "milestone": milestone} if milestone else data)
+
+    async def edit_issue(self, repo, number, **values):
+        return await self.request("PATCH", f"/repos/{repo}/issues/{number}", body=values)
+
+    async def comment(self, repo, number, text):
+        return await self.request("POST", f"/repos/{repo}/issues/{number}/comments", body={"body": text})
+
+    async def comments(self, repo, since: str):
+        return await self.pages(f"/repos/{repo}/issues/comments", {"since": since, "sort": "updated"}, 2)
+
+    async def milestone(self, repo, number, title, due):
+        body = {"title": title, "due_on": f"{due}T14:59:59Z"}
+        if number:
+            return await self.request("PATCH", f"/repos/{repo}/milestones/{number}", body=body)
+        for m in await self.pages(f"/repos/{repo}/milestones", {"state": "all"}, 1):
+            if m["title"] == title:
+                return await self.request("PATCH", f"/repos/{repo}/milestones/{m['number']}", body={**body, "state": "open"})
+        return await self.request("POST", f"/repos/{repo}/milestones", body=body)
+
+    # PR
+    async def pulls(self, repo):
+        return await self.request("GET", f"/repos/{repo}/pulls",
+                                  params={"state": "all", "sort": "updated", "direction": "desc", "per_page": 50})
+
+    async def pull(self, repo, number):
+        return await self.request("GET", f"/repos/{repo}/pulls/{number}")
+
+    async def diff(self, repo, number) -> str:
+        return await self.request("GET", f"/repos/{repo}/pulls/{number}", raw=True)
+
+    async def ci(self, repo, sha) -> str | None:
+        """テストの結果。success / failure / running。使っていなければ None。"""
+        runs = (await self.request("GET", f"/repos/{repo}/actions/runs", params={"head_sha": sha, "per_page": 30}))["workflow_runs"]
+        latest = {}
+        for r in runs:  # 新しい順に返るので、種類ごとに最初の1つを見る
+            latest.setdefault(r["workflow_id"], r)
+        if not latest:
+            return None
+        if any(r["conclusion"] in ("failure", "timed_out", "startup_failure") for r in latest.values()):
+            return "failure"
+        return "success" if all(r["status"] == "completed" for r in latest.values()) else "running"
+
+    async def propose_files(self, repo, base, branch, files: dict[str, str], title, body):
+        """ファイルを追加するPRを作る（mainには直接書き込まない）。"""
+        root = f"/repos/{repo}/git"
+        head = (await self.request("GET", f"{root}/ref/heads/{quote(base)}"))["object"]["sha"]
+        tree = (await self.request("GET", f"{root}/commits/{head}"))["tree"]["sha"]
+        new = await self.request("POST", f"{root}/trees", body={"base_tree": tree, "tree": [
+            {"path": p, "mode": "100644", "type": "blob", "content": c} for p, c in files.items()]})
+        commit = await self.request("POST", f"{root}/commits", body={"message": title, "tree": new["sha"], "parents": [head]})
+        try:
+            await self.request("POST", f"{root}/refs", body={"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+        except GitHubError as e:
+            if e.status != 422:
+                raise
+            await self.request("PATCH", f"{root}/refs/heads/{branch}", body={"sha": commit["sha"], "force": True})
+        owner = repo.split("/")[0]
+        opened = await self.request("GET", f"/repos/{repo}/pulls", params={"state": "open", "head": f"{owner}:{branch}"})
+        return opened[0] if opened else await self.request("POST", f"/repos/{repo}/pulls", body={
+            "title": title, "body": body, "head": branch, "base": base})

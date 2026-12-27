@@ -1,17 +1,22 @@
 """設定まわりを確かめる。"""
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from app import check, config
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from app import check, config, github
 from app.bot import Bot
 from app.store import Store
+from app.workspace import Workspace
 
 
 def cfg(guild=None):
-    return config.Config("tok", guild, Path(tempfile.mkdtemp()), "a", "b", 10, 30, 2, 1)
+    return config.Config("tok", Path(tempfile.mkdtemp()), guild, "gh", "a", "b", 30, 10, 0.5, 1)
 
 
 class SetupTest(unittest.IsolatedAsyncioTestCase):
@@ -19,18 +24,20 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(SystemExit, "DISCORD_TOKEN と ANTHROPIC_API_KEY"):
                 config.load()
-        base = {"DISCORD_TOKEN": "x", "ANTHROPIC_API_KEY": "y", "GUILD_ID": ""}
+        base = {"DISCORD_TOKEN": "x", "ANTHROPIC_API_KEY": "y", "GUILD_ID": "", "GITHUB_TOKEN": "g"}
         with patch.dict(os.environ, base, clear=True):
             self.assertIsNone(config.load().guild_id)
-            self.assertNotIn("DISCORD_TOKEN", os.environ)
+            self.assertFalse({"DISCORD_TOKEN", "GITHUB_TOKEN"} & set(os.environ))
         with patch.dict(os.environ, {**base, "WAIT_MINUTES": "abc"}, clear=True):
             with self.assertRaisesRegex(SystemExit, "WAIT_MINUTES"):
                 config.load()
 
-    async def results(self, guilds, flags=1 << 19, guild=None, claude=200, token=200):
+    async def results(self, guilds, flags=1 << 19, guild=None, claude=200, token=200, github=200):
         async def get(session, url, headers):
             if "anthropic" in url:
                 return claude, {}
+            if "github" in url:
+                return github, {"login": "me"}
             return token, guilds if url.endswith("guilds") else {"id": "42", "name": "n", "flags": flags}
         with patch.object(check, "get", get):
             return await check.check(cfg(guild), "key", None)
@@ -40,7 +47,7 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(ok for ok, _ in await self.results(one)))
         self.assertIn("client_id=42", str(await self.results([])))
         for bad in (dict(guilds=two), dict(guilds=one, guild=9), dict(guilds=one, flags=0),
-                    dict(guilds=one, claude=401), dict(guilds=one, token=401)):
+                    dict(guilds=one, claude=401), dict(guilds=one, token=401), dict(guilds=one, github=401)):
             self.assertFalse(all(ok for ok, _ in await self.results(**bad)))
 
     async def test_first_server_is_used(self):
@@ -51,6 +58,65 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
         await bot.on_guild_join(types.SimpleNamespace(id=6, name="t"))
         self.assertEqual(bot.guild_id, 5)
         bot.sync_commands.assert_awaited_once()
+
+    async def test_push_documents(self):
+        """文書は専用のブランチだけに送られ、鍵はフォルダに残らない。"""
+        root = Path(tempfile.mkdtemp())
+        remote = root / "r.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        (root / "conf").write_text(f'[url "file://{remote}"]\n insteadOf = https://github.com/o/r.git\n')
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(root / "conf")}):
+            ws = Workspace(root / "p")
+            await ws.create("企画")
+            await ws.decide("改行\n# 見出し", "太郎")
+            await ws.push("o/r", "SECRET")
+            self.assertFalse(await ws.commit("変更なし"))
+        refs = subprocess.run(["git", "-C", str(remote), "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout
+        self.assertEqual(refs.strip(), "refs/heads/kikaku-room")
+        self.assertIn("改行 # 見出し（太郎）", ws.documents()["docs/決定事項.md"])
+        self.assertEqual(subprocess.run(["grep", "-r", "SECRET", str(root / "p")], capture_output=True).stdout, b"")
+
+    async def test_github_client(self):
+        """実際のHTTPで、変更なし(304)の扱い、エラー、PR作成を確かめる。"""
+        seen = []
+
+        async def handle(r):
+            seen.append((r.method, r.path, await r.text()))
+            if r.path.endswith("/issues"):
+                if r.headers.get("If-None-Match") == '"1"':
+                    return web.Response(status=304)
+                return web.json_response([{"number": 1}], headers={"ETag": '"1"'})
+            if "missing" in r.path:
+                return web.json_response({"message": "Not Found"}, status=404)
+            if r.path.endswith("/git/refs"):
+                return web.json_response({"message": "Reference already exists"}, status=422)
+            if r.path.endswith("/actions/runs"):
+                return web.json_response({"workflow_runs": [{"workflow_id": 1, "conclusion": "success", "status": "completed"},
+                                                            {"workflow_id": 1, "conclusion": "failure", "status": "completed"}]})
+            if r.path.endswith("/pulls") and r.method == "GET":
+                return web.json_response([])
+            return web.json_response({"object": {"sha": "a"}, "tree": {"sha": "b"}, "sha": "c", "html_url": "u"})
+        app = web.Application()
+        app.router.add_route("*", "/{x:.*}", handle)
+        server = TestServer(app)
+        await server.start_server()
+        gh = github.GitHub("t")
+        with patch.object(github, "API", str(server.make_url("")).rstrip("/")):
+            for _ in range(2):
+                self.assertEqual(await gh.issues("o/r", None), [{"number": 1}])
+            with self.assertRaisesRegex(github.GitHubError, "見つかりません"):
+                await gh.repo("o/missing")
+            self.assertEqual(await gh.ci("o/r", "s"), "success")
+            self.assertEqual((await gh.propose_files("o/r", "main", "b", {"a": "x"}, "t", "b"))["html_url"], "u")
+        self.assertIn("PATCH", [m for m, *_ in seen])
+        await gh.session.close()
+        await server.close()
+
+    def test_issue_numbers(self):
+        def pr(body, ref):
+            return github.linked_issue({"title": "", "body": body, "head": {"ref": ref}})
+        self.assertEqual([pr("Closes #12", "x"), pr("", "7-fix"), pr("", "taro/issue-8"), pr("#3 を参考に", "v2-ui"), pr(None, "main")],
+                         [12, 7, 8, None, None])
 
 
 if __name__ == "__main__":

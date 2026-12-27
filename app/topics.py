@@ -1,0 +1,127 @@
+"""#バグ報告 と #議論 の話し合いから、Issueを作る。"""
+import logging
+
+import discord
+
+from . import ai, tracker
+from .text import areas_of, cut, similarity
+from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, buttons, field, on
+
+log = logging.getLogger(__name__)
+KINDS = {"bug": "バグ", "feature": "新機能", "change": "仕様変更", "task": "作業"}
+TAGS = ["新機能", "仕様変更", "展示会", "相談"]
+
+CHECK = """バグ報告を読み、直す人が再現するのに足りない情報だけを、報告した人への短い質問にします。
+見る点: 何をしたら起きたか、どうなるはずだったか、実際どうなったか、毎回起きるか、環境（端末や版）。
+書いてあることは聞かない。十分なら空にする。質問は3つまで。次の形のJSONだけを返す: {"questions":["…"]}"""
+
+DRAFT = """チームの話し合いから、GitHubのIssueの下書きを日本語で作ります。
+- 話し合いで決まったことだけを書く。決まっていないことは「未決定」と書く。人名は書かない。
+- 1件が1〜2日で終わる大きさにする。大きすぎる場合は、最初の1件にしぼり、残りを rest に書く。
+- areas は、変わりそうなファイル、フォルダ、機能の名前。話に出たものや明らかなものだけ。
+次の形のJSONだけを返す:
+{"title":"40文字以内","kind":"bug|feature|change|task","what":"内容","why":"理由","done":["完了の条件"],"areas":["触る場所"],"role":"役割分担の分野名（合うものがあれば）","rest":["別のIssueにするとよいもの"]}"""
+
+
+async def opened(bot, thread, starter, category_id, kind: str) -> None:
+    """新しい話題が立ったとき。"""
+    bot.store.run("INSERT OR IGNORE INTO topics VALUES(?,?,?,?)", thread.id, category_id, kind, starter.author.id)
+    await thread.send(f"話がまとまったら「Issueにする」を押してください。{bot.user.mention} と呼ぶと、Claudeも話し合いに参加します。",
+                      view=buttons(Act("topic_issue", category_id, thread.id, "Issueにする", BLUE)), allowed_mentions=QUIET)
+    if kind == "bug":
+        try:
+            data = ai.parse_json(await bot.ask(category_id, CHECK, f"題名: {thread.name}\n本文: {starter.clean_content}\n添付: {len(starter.attachments)}個"))
+        except (ai.AIError, Refuse) as e:
+            return log.info("バグ報告の確認を省略: %s", e)
+        questions = [cut(str(q), 200) for q in (data.get("questions") or [])[:3]]
+        if questions:
+            await thread.send("🔎 直しやすくするために、分かる範囲で教えてください。\n" + "\n".join(f"- {q}" for q in questions), allowed_mentions=QUIET)
+
+
+async def transcript(thread, limit=100) -> str:
+    lines = []
+    async for m in thread.history(limit=limit, oldest_first=False):
+        if not m.author.bot and m.type in (discord.MessageType.default, discord.MessageType.reply) and m.clean_content:
+            lines.append(f"[{m.author.display_name}] {m.clean_content}")
+    return "\n".join(reversed(lines))[-30000:]
+
+
+def body_of(data: dict) -> str:
+    def lines(key, mark):
+        return "\n".join(f"{mark}{x}" for x in data.get(key) or [] if str(x).strip())
+    parts = [("内容", data.get("what")), ("理由", data.get("why")), ("完了の条件", lines("done", "- [ ] ")), ("触る場所", lines("areas", "- "))]
+    return "\n\n".join(f"## {title}\n\n{str(text).strip() or '（未記入）'}" for title, text in parts)
+
+
+def similar(store, category_id, title: str) -> list:
+    rows = [(similarity(title, r["title"]), r) for r in store.all("SELECT * FROM issues WHERE category_id=? AND state='open'", category_id)]
+    return [r for score, r in sorted(rows, key=lambda x: -x[0]) if score >= 0.45][:3]
+
+
+@on("topic_issue")
+async def topic_issue(bot, i, category_id, thread_id):
+    bot.need_member(i.user, category_id)
+    p = bot.need_repo(category_id)
+    await i.response.defer(ephemeral=True, thinking=True)
+    ws = bot.space(category_id)
+    material = (f"役割分担:\n{p['sheet']}\n\n決定事項:\n{ws.read('docs/決定事項.md')[-4000:]}\n\n"
+                f"話し合いの題名: {i.channel.name}\n話し合い:\n{await transcript(i.channel)}")
+    data = ai.parse_json(await bot.ask(category_id, DRAFT, material))
+    draft = {"title": cut(str(data.get("title") or i.channel.name), 100), "body": body_of(data), "expo": False,
+             "kind": data["kind"] if data.get("kind") in KINDS else "task", "areas": [str(a) for a in data.get("areas") or []][:10],
+             "role": str(data.get("role") or ""), "rest": [cut(str(r), 100) for r in data.get("rest") or []][:3]}
+    await preview(bot, i, category_id, thread_id, draft)
+
+
+async def preview(bot, i, category_id, thread_id, draft, edit=False) -> None:
+    p = bot.store.project(category_id)
+    text = [f"**【{KINDS[draft['kind']]}】{draft['title']}**", cut(draft["body"], 1200)]
+    if near := similar(bot.store, category_id, draft["title"]):
+        text.append("⚠️ **似たIssueがあります:** " + "、".join(f"[#{r['number']} {cut(r['title'], 40)}](<{r['url']}>)" for r in near))
+    if draft["rest"]:
+        text.append("💡 分けるとよさそう: " + "、".join(draft["rest"]))
+    if p["public"]:
+        text.append("🌐 公開リポジトリなので、登録すると誰でも見られます。")
+    view = SafeView()
+
+    async def create(i):
+        await i.response.edit_message(content="登録しています…", view=None)
+        row = await register(bot, category_id, thread_id, draft, i.user)
+        await i.edit_original_response(content=f"登録しました → <{row['url']}>")
+
+    async def change(i):
+        async def done(i, v):
+            draft.update(title=v[0].strip(), body=v[1].strip(), areas=areas_of(v[2]))
+            await preview(bot, i, category_id, thread_id, draft, edit=True)
+        await i.response.send_modal(Modal("下書きを直す", [field("題名", draft["title"], limit=100), field("本文", draft["body"], long=True),
+                                                    field("触る場所（、で区切る）", "、".join(draft["areas"]), required=False, limit=500)], done))
+
+    async def expo(i):
+        draft["expo"] = not draft["expo"]
+        await preview(bot, i, category_id, thread_id, draft, edit=True)
+
+    async def cancel(i):
+        await i.response.edit_message(content="登録しませんでした。", view=None)
+    view.button("登録する", create, GREEN).button("直す", change)
+    view.button("展示会向け: " + ("はい" if draft["expo"] else "いいえ"), expo, BLUE if draft["expo"] else discord.ButtonStyle.secondary)
+    view.button("やめる", cancel)
+    content = "\n\n".join(text)[:2000]
+    if edit:
+        await i.response.edit_message(content=content, view=view)
+    else:
+        await i.followup.send(content, view=view, ephemeral=True)
+
+
+async def register(bot, category_id, thread_id, draft, user):
+    p = bot.need_repo(category_id)
+    async with bot.locks[category_id, "issue"]:
+        labels = [{"bug": "bug", "feature": "enhancement"}.get(draft["kind"], KINDS[draft["kind"]])] + (["展示会"] if draft["expo"] else [])
+        body = f"{draft['body']}\n\n---\nDiscordの話し合いから作成: https://discord.com/channels/{bot.guild_id}/{thread_id}"
+        made = await bot.github.create_issue(p["repo"], draft["title"], body, labels, p["expo_number"] if draft["expo"] else None)
+        topic = bot.store.one("SELECT author_id FROM topics WHERE thread_id=?", thread_id)
+        tracker.add_issue(bot.store, category_id, made, thread_id=thread_id, reporter_id=topic["author_id"] if topic else user.id,
+                          areas="\n".join(draft["areas"]), expo=int(draft["expo"]))
+    row = bot.store.issue(category_id, made["number"])
+    await tracker.card(bot, row, draft["role"])
+    await tracker.board(bot, category_id)
+    return row
