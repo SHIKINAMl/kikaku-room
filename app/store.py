@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS commits(
 CREATE TABLE IF NOT EXISTS docs(
   category_id INTEGER, path TEXT, hash TEXT, head_msg INTEGER, thread_id INTEGER,
   msg_ids TEXT, PRIMARY KEY(category_id, path));
+CREATE TABLE IF NOT EXISTS settings(scope INTEGER, key TEXT, value TEXT, PRIMARY KEY(scope, key));
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS usage(month TEXT, category_id INTEGER, usd REAL);
 """
 
@@ -43,6 +45,13 @@ class Store:
     def projects(self):
         return self.all("SELECT * FROM projects ORDER BY archived, name")
 
+    def meta(self, key, value=None):
+        """管理用チャンネルのIDなど。値を渡すと保存する。"""
+        if value is not None:
+            self.run("REPLACE INTO meta VALUES(?,?)", key, str(value))
+        row = self.one("SELECT value FROM meta WHERE key=?", key)
+        return row["value"] if row else None
+
     # 費用
     @staticmethod
     def month():
@@ -55,3 +64,6 @@ class Store:
         row = self.one("SELECT COALESCE(SUM(usd),0) AS s FROM usage WHERE month=? AND category_id=?",
                        self.month(), category_id)
         return row["s"]
+
+    def used_total(self) -> float:
+        return self.one("SELECT COALESCE(SUM(usd),0) AS s FROM usage WHERE month=?", self.month())["s"]

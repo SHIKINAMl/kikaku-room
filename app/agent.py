@@ -1,8 +1,10 @@
 """Claude（Agent SDK）を1ターン動かす。Discordには依存しない。"""
 import asyncio
 import dataclasses
+import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from claude_agent_sdk import (
@@ -11,10 +13,14 @@ from claude_agent_sdk import (
 )
 from claude_agent_sdk.types import PermissionResultAllow, PermissionResultDeny
 
+from .common import PLUGIN
 from .workspace import Workspace
 
 log = logging.getLogger(__name__)
 SHARE = "mcp__discord__share_file"
+# Discordでは役に立たない、または作業フォルダが変わって変更を見失う道具
+UNUSED = ["EnterWorktree", "ExitWorktree", "CronCreate", "CronDelete", "CronList", "ListConnectors", "SearchMcpRegistry",
+          "SuggestConnectors", "ListPlugins", "SearchPlugins", "SuggestPluginInstall", "ListSkills", "SearchSkills", "SuggestSkills"]
 DOC_RULES = ["Edit(/docs/**)", "Edit(/README.md)"]
 
 COMMON = """あなたはDiscord上で、複数人のチームの企画と開発を手伝っています。
@@ -23,7 +29,7 @@ COMMON = """あなたはDiscord上で、複数人のチームの企画と開発�
 - 判断に迷うことは AskUserQuestion で聞く。
 - docs/ と README.md は #資料 チャンネルに自動で公開され、人はそこでは編集できない。
   README.md=概要、docs/企画書.md=企画の本体、docs/決定事項.md=決まったこと、docs/メモ.md=あなたの引き継ぎメモ。
-  人が決めていないことを決定事項に書かない。
+  人が決めていないことを決定事項に書かない。docs/ルール.md（企画のルール）は、人に頼まれたときだけ直す。
 - パスワードやAPIキーなどの秘密の値を、文書や返答に書かない。
 """
 PLAN = COMMON + """今いるのは #企画 チャンネル。相談、整理、要約、文書の更新だけを行う。
@@ -44,6 +50,18 @@ class UI(Protocol):
 
 
 @dataclass
+class Setup:
+    """設定・共通ルール・スキルのうち、1ターンに必要なもの。"""
+    model: str
+    effort: str = "auto"
+    web: bool = True
+    commands: tuple[str, ...] = ()       # 確認なしで使えるコマンド
+    rules: str = ""
+    skills: tuple[str, ...] = ()
+    plugin: Path | None = None
+
+
+@dataclass
 class Decision:
     kind: str            # once / always / deny / timeout
     message: str = ""
@@ -61,22 +79,36 @@ class Result:
 class Turn:
     """1ターン分の実行。stop() で途中停止できる。"""
 
-    def __init__(self, ws: Workspace, ui: UI, *, model: str, planning: bool,
+    def __init__(self, ws: Workspace, ui: UI, setup: Setup, *, planning: bool,
                  mode: str = "default", session_id: str | None = None, budget: float = 1.0):
         self.ws, self.ui, self.planning, self.mode = ws, ui, planning, mode
         self.stopped = asyncio.Event()
         self.client: ClaudeSDKClient | None = None
         self.session_id = session_id
-        read = ["Read", "Glob", "Grep", "WebSearch"]
+        read = ["Read", "Glob", "Grep", *(["WebSearch"] if setup.web else [])]
+        rules = [SHARE, *DOC_RULES]
+        for command in () if planning else setup.commands:
+            rules += [f"Bash({command})", f"Bash({command} *)"]
+        if setup.plugin:
+            rules.append(f"Read(/{setup.plugin}/**)")
+        prompt = PLAN if planning else WORK
+        if setup.rules.strip():
+            prompt += f"\n\n# 全企画に共通のルール（管理者が決めたもの。必ず守る）\n{setup.rules.strip()}"
         self.options = ClaudeAgentOptions(
             cwd=ws.root,
-            model=model,
-            system_prompt={"type": "preset", "preset": "claude_code", "append": PLAN if planning else WORK},
-            tools=[*read, "Edit", "Write", "AskUserQuestion"] if planning else {"type": "preset", "preset": "claude_code"},
-            allowed_tools=[*read[1:], SHARE, *DOC_RULES],
+            model=setup.model,
+            effort=None if planning or setup.effort == "auto" else setup.effort,
+            system_prompt={"type": "preset", "preset": "claude_code", "append": prompt},
+            tools=[*read, "Edit", "Write", "AskUserQuestion", "Skill"] if planning else {"type": "preset", "preset": "claude_code"},
+            allowed_tools=[*read[1:], *rules],
+            disallowed_tools=[*UNUSED, *([] if setup.web else ["WebSearch", "WebFetch"])],
             permission_mode="default" if planning else mode,
             setting_sources=["project"],
             strict_mcp_config=True,
+            plugins=[{"type": "local", "path": str(setup.plugin)}] if setup.plugin else [],
+            skills=[f"{PLUGIN}:{name}" for name in setup.skills],
+            # スキルに埋め込まれたコマンドが、確認なしで動くのを防ぐ
+            settings=json.dumps({"disableSkillShellExecution": True}),
             mcp_servers={"discord": create_sdk_mcp_server("discord", tools=[self._share_tool()])},
             can_use_tool=self._can_use_tool,
             resume=session_id,
@@ -183,10 +215,10 @@ def explain(msg: ResultMessage) -> str | None:
 
 LABELS = {"Read": "読んでいます", "Edit": "編集しています", "Write": "書いています", "Bash": "コマンドを実行しています",
           "Glob": "ファイルを探しています", "Grep": "中身を検索しています", "WebSearch": "Webを検索しています",
-          "WebFetch": "Webページを読んでいます", "AskUserQuestion": "質問しています", SHARE: "ファイルを共有しています"}
+          "WebFetch": "Webページを読んでいます", "AskUserQuestion": "質問しています", "Skill": "スキルを使っています", SHARE: "ファイルを共有しています"}
 
 
 def describe(name: str, data: dict) -> str:
-    detail = data.get("description") or data.get("file_path") or data.get("pattern") or data.get("query") or ""
+    detail = data.get("description") or data.get("file_path") or data.get("pattern") or data.get("query") or data.get("skill") or ""
     detail = str(detail).rsplit("/", 1)[-1] if "file_path" in data else str(detail)
     return f"{LABELS.get(name, name)}{'：' + detail[:80] if detail else ''}"

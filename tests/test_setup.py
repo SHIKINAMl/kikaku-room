@@ -11,7 +11,7 @@ from app.store import Store
 
 
 def cfg(guild=None):
-    return config.Config("tok", guild, Path(tempfile.gettempdir()), "a", "b", 10, 2, 1)
+    return config.Config("tok", guild, Path(tempfile.mkdtemp()), "a", "b", 10, 30, 2, 1)
 
 
 class SetupTest(unittest.IsolatedAsyncioTestCase):

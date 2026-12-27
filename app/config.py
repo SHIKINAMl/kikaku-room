@@ -20,6 +20,7 @@ class Config:
     model_plan: str
     model_work: str
     monthly_limit: float   # 企画ごとの月の上限（ドル）
+    total_limit: float     # 全企画を合わせた月の上限（ドル）
     turn_limit: float      # 1回の依頼の上限（ドル）
     wait_minutes: int      # 許可・質問の返事を待つ時間
 
@@ -35,6 +36,7 @@ def load() -> Config:
         model_plan=os.environ.get("MODEL_PLAN") or "claude-haiku-5-5",
         model_work=os.environ.get("MODEL_WORK") or "claude-sonnet-5-6",
         monthly_limit=_number("MONTHLY_LIMIT_USD", 10.0, float),
+        total_limit=_number("TOTAL_LIMIT_USD", 30.0, float),
         turn_limit=_number("TURN_LIMIT_USD", 2.0, float),
         wait_minutes=_number("WAIT_MINUTES", 60, int),
     )

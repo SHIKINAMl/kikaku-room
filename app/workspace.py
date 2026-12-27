@@ -11,6 +11,7 @@ CLAUDE_MD = """# この企画のルール
 
 - 決まったことは必ず守る: @docs/決定事項.md
 - 企画の全体像: @docs/企画書.md
+- この企画のルール: @docs/ルール.md
 - 作業の引き継ぎメモは docs/メモ.md に短く残す
 """
 README = "# {name}\n\nまだ企画の段階です。内容が固まったら、概要と使い方をここにまとめます。\n"
@@ -50,7 +51,8 @@ class Workspace:
         for path, text in {
             "CLAUDE.md": CLAUDE_MD, "README.md": README.format(name=name), ".gitignore": IGNORE,
             "docs/企画書.md": PLAN.format(name=name),
-            "docs/決定事項.md": "# 決定事項\n", "docs/メモ.md": "# Claudeのメモ\n",
+            "docs/決定事項.md": "# 決定事項\n", "docs/ルール.md": "",
+            "docs/メモ.md": "# Claudeのメモ\n",
         }.items():
             (self.root / path).write_text(text, encoding="utf-8")
         await self._git("init", "-q", "-b", "main")
@@ -92,6 +94,14 @@ class Workspace:
         day = datetime.now(JST).strftime("%Y-%m-%d")
         path.write_text(f"{old.rstrip()}\n- {day} {' '.join(text.split())}（{who}）\n", encoding="utf-8")
         await self.commit(f"決定事項: {text}", only_docs=True)
+
+    def rules(self) -> str:
+        path = self.root / "docs/ルール.md"
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    async def set_rules(self, text: str) -> None:
+        (self.root / "docs/ルール.md").write_text(text.strip() + "\n" if text.strip() else "", encoding="utf-8")
+        await self.commit("企画のルールを変更", only_docs=True)
 
     def documents(self) -> dict[str, str]:
         """#資料に出すファイル。README が先頭。"""

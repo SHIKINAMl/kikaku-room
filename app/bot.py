@@ -9,15 +9,16 @@ import discord
 from discord import app_commands
 
 from . import config as config_module
-from . import docs_sync
-from .agent import Turn
+from . import admin, docs_sync
+from .agent import Setup, Turn
+from .common import Common
+from .settings import COMMON, MODES, Settings
 from .store import Store
 from .ui import QUIET, DiscordUI, change_message
 from .workspace import GitError, Workspace
 
 log = logging.getLogger("kikaku-room")
 NAME = "企画ルーム"
-MODES = {"default": "確認しながら進める", "acceptEdits": "ファイル編集は自動で許可", "plan": "計画だけ立てる"}
 PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
     manage_threads=True, manage_channels=True, manage_roles=True, embed_links=True, attach_files=True,
@@ -61,7 +62,10 @@ class Bot(discord.Client):
         self.turns: dict[int, Turn] = {}
         self.tasks: set[asyncio.Task] = set()
         self.recovered = False
+        self.settings = Settings(store, cfg)
+        self.common = Common(cfg.data_dir / "common")
         register(self)
+        admin.register(self)
 
     # ---- 共通 ----
     def space(self, category_id) -> Workspace:
@@ -84,6 +88,16 @@ class Bot(discord.Client):
     def is_member(self, user, p):
         return self.has_role(user, p["dev_role"], p["member_role"])
 
+    def is_admin(self, user) -> bool:
+        return user.guild_permissions.manage_guild or self.has_role(user, int(self.store.meta("admin_role") or 0))
+
+    def setup_for(self, category_id, *, planning: bool) -> Setup:
+        def get(key):
+            return self.settings.get(category_id, key)
+        return Setup(model=get("model_plan" if planning else "model_work"), effort=get("effort"), web=get("web") == "on",
+                     commands=tuple(get("commands").splitlines()), rules=self.common.rules,
+                     skills=tuple(admin.skills_for(self, category_id)), plugin=self.common.plugin)
+
     def spawn(self, coro):
         task = asyncio.create_task(coro)
         self.tasks.add(task)
@@ -103,11 +117,23 @@ class Bot(discord.Client):
                 except discord.HTTPException:
                     log.exception("#資料 の更新に失敗")
 
+    async def sync_common(self):
+        async with self.locks[COMMON, "docs"]:
+            if channel := self.get_channel(int(self.store.meta("shared_ch") or 0)):
+                try:
+                    await docs_sync.sync(self.store, COMMON, channel, self.common.documents())
+                except discord.HTTPException:
+                    log.exception("#共通資料 の更新に失敗")
+
     def budget(self, p) -> float:
-        return min(self.cfg.turn_limit, self.cfg.monthly_limit - self.store.used(p["category_id"]))
+        scope = p["category_id"]
+        return min(self.settings.number(scope, "turn_limit"),
+                   self.settings.number(scope, "monthly_limit") - self.store.used(scope),
+                   self.settings.number(COMMON, "total_limit") - self.store.used_total())
 
     # ---- 起動 ----
     async def setup_hook(self):
+        self.add_view(admin.PanelView(self, COMMON))
         if not self.guild_id:
             guilds = [g async for g in self.fetch_guilds(limit=2)]
             if len(guilds) > 1:
@@ -163,7 +189,8 @@ class Bot(discord.Client):
             if self.is_dev(message.author, p):
                 name = re.sub(r"\s+", " ", message.clean_content).strip()[:60] or "作業"
                 thread = await message.create_thread(name=name, auto_archive_duration=10080)
-                self.store.run("INSERT INTO threads(thread_id, category_id) VALUES(?,?)", thread.id, p["category_id"])
+                self.store.run("INSERT INTO threads(thread_id, category_id, mode) VALUES(?,?,?)", thread.id, p["category_id"],
+                               self.settings.get(p["category_id"], "mode"))
                 await self.enqueue(thread, p, message)
         elif self.store.one("SELECT 1 FROM threads WHERE thread_id=?", channel.id):
             if self.is_dev(message.author, p):
@@ -210,11 +237,12 @@ class Bot(discord.Client):
         row = self.store.one("SELECT * FROM threads WHERE thread_id=?", thread.id)
         budget = self.budget(p)
         if budget <= 0:
-            await thread.send("💰 この企画は今月の費用の上限に達しています。")
+            await thread.send("💰 今月の費用の上限（この企画または全体）に達しています。")
             return
         ws, out = self.space(category_id), self.get_channel(p["out_ch"])
-        ui = DiscordUI(thread, ws.root, lambda u: self.is_dev(u, p), self.cfg.wait_minutes, out)
-        turn = Turn(ws, ui, model=self.cfg.model_work, planning=False, mode=row["mode"],
+        ui = DiscordUI(thread, ws.root, lambda u: self.is_dev(u, p),
+                       int(self.settings.number(category_id, "wait_minutes")), out)
+        turn = Turn(ws, ui, self.setup_for(category_id, planning=False), planning=False, mode=row["mode"],
                     session_id=row["session_id"], budget=budget)
         self.turns[thread.id] = turn
         self.store.run("UPDATE threads SET running=1 WHERE thread_id=?", thread.id)
@@ -247,7 +275,7 @@ class Bot(discord.Client):
             p = self.store.project(category_id)
             budget = self.budget(p)
             if budget <= 0:
-                await message.reply("💰 この企画は今月の費用の上限に達しています。")
+                await message.reply("💰 今月の費用の上限（この企画または全体）に達しています。")
                 return
             after = discord.Object(p["plan_last_msg"]) if p["plan_last_msg"] else None
             recent = [m async for m in message.channel.history(limit=50, before=message, after=after, oldest_first=False)]
@@ -255,8 +283,10 @@ class Bot(discord.Client):
             prompt = ("これまでの会話:\n" + "\n".join(talk) + "\n\n" if talk else "") \
                 + "あなたへの呼びかけ:\n" + await self.to_prompt(message, p)
             ws = self.space(category_id)
-            ui = DiscordUI(message.channel, ws.root, lambda u: self.is_member(u, p), self.cfg.wait_minutes)
-            turn = Turn(ws, ui, model=self.cfg.model_plan, planning=True, session_id=p["plan_session"], budget=budget)
+            ui = DiscordUI(message.channel, ws.root, lambda u: self.is_member(u, p),
+                           int(self.settings.number(category_id, "wait_minutes")))
+            turn = Turn(ws, ui, self.setup_for(category_id, planning=True), planning=True,
+                        session_id=p["plan_session"], budget=budget)
             ui.stopped = turn.stopped
             async with message.channel.typing():
                 result = await turn.run(prompt)
@@ -329,9 +359,10 @@ def register(bot: Bot):
 
     @group.command(name="list", description="企画の一覧と今月の費用")
     async def list_(i: discord.Interaction):
-        lines = [f"{'🗄️' if p['archived'] else '📁'} {p['name']}　${store.used(p['category_id']):.2f} / ${bot.cfg.monthly_limit:.0f}"
+        lines = [f"{'🗄️' if p['archived'] else '📁'} {p['name']}　${store.used(p['category_id']):.2f} / ${bot.settings.number(p['category_id'], 'monthly_limit'):.0f}"
                  for p in store.projects()]
-        await i.response.send_message("\n".join(lines)[:1900] or "まだ企画がありません。", ephemeral=True)
+        lines.append(f"合計　${store.used_total():.2f} / ${bot.settings.number(COMMON, 'total_limit'):.0f}")
+        await i.response.send_message("\n".join(lines)[:1900], ephemeral=True)
 
     @group.command(name="archive", description="この企画を保管する（全員が閲覧専用になる）")
     async def archive(i: discord.Interaction):
