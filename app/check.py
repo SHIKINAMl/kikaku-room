@@ -1,0 +1,68 @@
+"""起動前の設定チェック。料金はかからない。  python -m app.check"""
+import asyncio
+
+import aiohttp
+
+from . import config
+from .bot import NAME, invite_url
+
+DISCORD = "https://discord.com/api/v10"
+CLAUDE = "https://api.anthropic.com/v1/models/"
+MESSAGE_CONTENT = 1 << 18 | 1 << 19
+
+
+async def get(session, url, headers):
+    async with session.get(url, headers=headers) as r:
+        return r.status, await r.json(content_type=None)
+
+
+async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
+    results = []
+    auth = {"Authorization": f"Bot {cfg.discord_token}"}
+    status, app = await get(session, f"{DISCORD}/applications/@me", auth)
+    if status != 200:
+        results.append((False, f"Discordのトークンが使えません（{status}）。DISCORD_TOKEN を確認してください。"))
+    else:
+        results.append((True, f"Discordのボット: {app['name']}"))
+        on = bool(app.get("flags", 0) & MESSAGE_CONTENT)
+        results.append((on, "Message Content Intent" if on else "Bot ページで Message Content Intent をオンにしてください。"))
+        _, guilds = await get(session, f"{DISCORD}/users/@me/guilds", auth)
+        names = {int(g["id"]): g["name"] for g in guilds}
+        if not names:
+            results.append((True, f"まだサーバーに参加していません。このURLから招待してください:\n   {invite_url(int(app['id']))}"))
+        elif cfg.guild_id and cfg.guild_id not in names:
+            results.append((False, "GUILD_ID のサーバーにボットが参加していません。"))
+        elif not cfg.guild_id and len(names) > 1:
+            results.append((False, "複数のサーバーに参加しています。使うサーバーを GUILD_ID に書いてください:\n   "
+                            + "\n   ".join(f"{i}  {n}" for i, n in names.items())))
+        else:
+            results.append((True, f"使うサーバー: {names[cfg.guild_id] if cfg.guild_id else next(iter(names.values()))}"))
+    for model in dict.fromkeys((cfg.model_plan, cfg.model_work)):
+        status, _ = await get(session, CLAUDE + model, {"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+        problem = {401: "APIキーが使えません。ANTHROPIC_API_KEY を確認してください。",
+                   404: f"モデル {model} が見つかりません。"}.get(status, f"Claude APIのエラー（{status}）。")
+        results.append((status == 200, f"Claudeのモデル: {model}" if status == 200 else problem))
+        if status == 401:
+            break
+    return results
+
+
+async def run() -> bool:
+    import os
+    cfg = config.load()
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            results = await check(cfg, os.environ["ANTHROPIC_API_KEY"].strip(), session)
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        print("❌ インターネットに接続できませんでした。")
+        return False
+    print(f"{NAME} 設定チェック")
+    for ok, text in results:
+        print("✅" if ok else "❌", text)
+    good = all(ok for ok, _ in results)
+    print("\n準備ができました。APIのクレジット残高はConsoleで確認してください。" if good else "\n❌ を直してから、もう一度実行してください。")
+    return good
+
+
+if __name__ == "__main__":
+    raise SystemExit(0 if asyncio.run(run()) else 1)

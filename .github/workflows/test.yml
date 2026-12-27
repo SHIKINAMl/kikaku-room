@@ -1,0 +1,16 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: python -W ignore -m unittest tests.test_discord tests.test_agent tests.test_setup
+      - run: docker build -t kikaku-room .
+      - run: docker run --rm kikaku-room python -c "import app.bot, app.check"

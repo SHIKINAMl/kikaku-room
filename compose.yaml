@@ -1,0 +1,18 @@
+services:
+  bot:
+    build: .
+    image: kikaku-room
+    env_file: .env
+    volumes:
+      - data:/data
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 4g
+    pids_limit: 512
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+volumes:
+  data:
+    name: kikaku-room-data
