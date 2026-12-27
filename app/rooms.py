@@ -32,9 +32,11 @@ MINUTES = """会議のメモと文字起こしから、議事録の材料を日�
 @desk.place("meet", "📋 会議", "1. 日時を決めて会議を開く\n2. スレッドで出欠と進捗を集める（議題はボットがまとめます）\n3. 「会議を終える」で議事録を残す")
 def meet_panel(bot, category_id):
     row = bot.store.one("SELECT * FROM regular WHERE category_id=?", category_id)
-    return ([("会議を開く", "meet_new", GREEN), ("日程を調整する", "date_new", BLUE), ("定例を決める", "regular", GREY), ("ふりかえり", "retro_new", GREY),
-             ("宿題の一覧", "todos", GREY), ("自分の予定", "mine", GREY)],
-            f"🔁 定例: **{when.show(row['next_at'])}** から{'毎週' if row['weeks'] == 1 else str(row['weeks']) + '週ごと'}" if row else "")
+    lines = [f"🔁 定例: **{when.show(row['next_at'])}** から{'毎週' if row['weeks'] == 1 else str(row['weeks']) + '週ごと'}"] if row else []
+    if stock := notes(bot.store, 0, "topic", category_id=category_id):
+        lines += ["**🗒️ 次の会議で話すこと**", tracker.fit([f"・{topic_line(bot.store, n)}" for n in stock], 1500)]
+    return ([("会議を開く", "meet_new", GREEN), ("臨時会議", "meet_extra", discord.ButtonStyle.danger), ("話したいことを出す", "topic_new", BLUE), ("日程を調整する", "date_new", BLUE),
+             ("定例を決める", "regular", GREY), ("ふりかえり", "retro_new", GREY), ("宿題の一覧", "todos", GREY), ("自分の予定", "mine", GREY)], "\n".join(lines))
 
 
 @desk.place("test", "🎮 テストプレイ", "遊べる版を出すとスレッドができ、「感想を書く」で良かった点や不具合を集められます。\nGitHubでリリースを作ると、自動でここに出ます。")
@@ -61,8 +63,19 @@ def need(bot, i, thread_id, *, still_open=True):
     return row
 
 
-def notes(store, thread_id, *kinds) -> list:
-    return store.all(f"SELECT * FROM notes WHERE thread_id=? AND kind IN ({','.join('?' * len(kinds))}) ORDER BY id", thread_id, *kinds)
+def notes(store, thread_id, *kinds, category_id=None) -> list:
+    """thread_id=0 は、まだどの会議にも載せていないもの。そのときは企画も指定する。"""
+    return store.all(f"SELECT * FROM notes WHERE thread_id=? AND kind IN ({','.join('?' * len(kinds))})" + (" AND category_id=?" if category_id else "") + " ORDER BY id",
+                     thread_id, *kinds, *([category_id] if category_id else []))
+
+
+def backers(store, note) -> int:
+    return store.one("SELECT COUNT(*) AS n FROM likes WHERE message_id=?", note["message_id"] or 0)["n"]
+
+
+def topic_line(store, note) -> str:
+    n = backers(store, note)
+    return f"{cut(note['text'], 150)}（{note['name']}）" + (f"　🙋{n}" if n else "")
 
 
 def todos(store, category_id, user_id=None) -> list:
@@ -105,7 +118,7 @@ def agenda(bot, row) -> list[tuple[str, list[str]]]:
     store, c = bot.store, row["category_id"]
     last = store.one("SELECT MAX(made_at) AS at FROM rooms WHERE category_id=? AND kind='meet' AND status='done'", c)["at"] or now() - 7 * DAY
     stale = now() - int(bot.settings.number(c, "stale_days")) * DAY
-    found = [("🗒️ 話したいこと", [f"{cut(n['text'], 150)}（{n['name']}）" for n in notes(store, row["thread_id"], "topic")]),
+    found = [("🗒️ 話したいこと", [topic_line(store, n) for n in sorted(notes(store, row["thread_id"], "topic"), key=lambda n: -backers(store, n))]),
              ("📣 進捗", [f"**{n['name']}** {cut(n['text'], 250)}" for n in notes(store, row["thread_id"], "report")]),
              ("📝 残っている宿題", [todo_line(n) for n in todos(store, c)]),
              ("✅ 前回から終わったこと", [tracker.link(r, 40) for r in store.all("SELECT * FROM issues WHERE category_id=? AND status='完了' AND active_at>? ORDER BY number", c, last)]),
@@ -169,7 +182,8 @@ def everyone(store, category_id, skip=()) -> list[int]:
             if m["user_id"] not in skip and not tracker.is_away(store, m["user_id"])]
 
 
-async def create(bot, category_id, kind: str, title: str, at: int, host=None, link: str = "", extra: str = "", files=()):
+async def create(bot, category_id, kind: str, title: str, at: int, host=None, link: str = "", extra: str = "", files=(), special=None):
+    """special は臨時会議で話すことの一覧。ためてある議題は、ふつうの会議にだけ載せる。"""
     store, (icon, _, _) = bot.store, KINDS[kind]
     channel = bot.get_channel(store.place(category_id, "test" if kind == "test" else "meet"))
     if not channel:
@@ -178,14 +192,19 @@ async def create(bot, category_id, kind: str, title: str, at: int, host=None, li
     day = f"{when.show(at).split('（')[0]} " if kind != "test" else ""
     thread = await head.create_thread(name=cut(f"{day}{title}", 90), auto_archive_duration=10080)
     store.insert("rooms", thread_id=thread.id, category_id=category_id, kind=kind, title=title, at=at, host_id=host.id if host else None,
-                 head_id=head.id, link=link, made_at=now(), stage=1 if at - now() < DAY else 0)
+                 head_id=head.id, link="臨時" if special is not None else link, made_at=now(), stage=1 if at - now() < DAY else 0)
     for a in store.all("SELECT user_id FROM away WHERE until>=?", when.day_of(at).isoformat()) if kind == "meet" else ():
         if store.one("SELECT 1 FROM members WHERE category_id=? AND user_id=?", category_id, a["user_id"]):
             store.run("REPLACE INTO rsvps VALUES(?,?,?)", thread.id, a["user_id"], "出られない")
+    if kind == "meet" and special is None:
+        store.run("UPDATE notes SET thread_id=? WHERE thread_id=0 AND category_id=? AND kind='topic'", thread.id, category_id)
+    for text in special or ():
+        add_topic(store, category_id, thread.id, text, host)
     message = await thread.send(**card(bot, get(store, thread.id)), allowed_mentions=QUIET, **({"files": list(files)} if files else {}))
     store.update("rooms", {"thread_id": thread.id}, card_id=message.id)
     call = " ".join(f"<@{u}>" for u in everyone(store, category_id))
-    text = {"meet": f"{call}\n出欠と、できれば進捗をお願いします。\n会議中は、ここに書いたことがメモになります。`決定：…` `宿題：内容 / 担当 / 期限` と書くか、投稿に 📌（決定）📝（宿題）を付けると記録します。",
+    urgent = "🚨 **臨時会議です。**" + ("今から始めます。" if at <= now() + 60 else "") + "\n" if special is not None else ""
+    text = {"meet": f"{call}\n{urgent}出欠と、できれば進捗をお願いします。\n会議中は、ここに書いたことがメモになります。`決定：…` `宿題：内容 / 担当 / 期限` と書くか、投稿に 📌（決定）📝（宿題）を付けると記録します。",
             "retro": f"{call}\n「書く」から、良かったこと、困ったこと、次に試すことを書いてください。",
             "test": f"{extra}\n遊んだら「感想を書く」を押してください。良かった点だけでも、短くても大丈夫です。".strip()}[kind]
     await thread.send(cut(text, 1900), allowed_mentions=PING if kind != "test" else QUIET, silent=tracker.quiet(bot, category_id))
@@ -208,6 +227,163 @@ async def meet_new(bot, i, category_id, _):
     await i.response.send_modal(Modal("会議を開く", [
         field("名前", "会議", limit=80), field("日時（空なら今から）", required=False, limit=30, hint="例: 1/10 21:00"),
         field("話したいこと（1行に1つ。なくてもよい）", long=True, required=False, limit=1000)], done))
+
+
+# ---- 議題の提案と臨時会議 ----
+def add_topic(store, category_id, thread_id, text: str, user, message_id=None):
+    return store.insert("notes", category_id=category_id, thread_id=thread_id, kind="topic", text=cut(" ".join(text.split()), 300), user_id=user.id if user else None,
+                        name=user.display_name if user else "ボット", message_id=message_id)
+
+
+def next_meet(store, category_id):
+    """これからの会議のうち、いちばん近いもの。臨時会議は、話すことが決まっているので除く。"""
+    return store.one("SELECT * FROM rooms WHERE category_id=? AND kind='meet' AND status='open' AND link<>'臨時' AND at>? ORDER BY at", category_id, now())
+
+
+async def propose(bot, category_id, text: str, user) -> str:
+    """議題を次の会議に載せる。会議の予定がなければ、ためておく。"""
+    channel = bot.get_channel(bot.store.place(category_id, "meet"))
+    if not channel:
+        raise Refuse("この企画には、まだ会議のチャンネルがありません。管理者が `/setup` を実行すると作られます。")
+    meet = next_meet(bot.store, category_id)
+    message = await channel.send(cut(f"🙋 **議題の提案**（{user.display_name}）\n{text.strip()}", 1900), allowed_mentions=QUIET)
+    note_id = add_topic(bot.store, category_id, meet["thread_id"] if meet else 0, text, user, message.id)
+    await message.edit(view=buttons(Act("topic_up", category_id, note_id, "自分も話したい", GREEN), Act("meet_extra", category_id, note_id, "急ぐので臨時会議を開く")))
+    if meet:
+        await refresh(bot, meet["thread_id"])
+    await desk.put(bot, category_id, "meet", move=True)
+    return f"{when.show(meet['at'])} の会議に載せました。" if meet else "次の会議の議題に入れました。会議ができると、自動で載ります。"
+
+
+@on("topic_new")
+async def topic_new(bot, i, category_id, _):
+    bot.need_member(i.user, category_id)
+
+    async def done(i, v):
+        await i.response.defer(ephemeral=True)
+        await say(i, await propose(bot, category_id, v[0], i.user))
+    await i.response.send_modal(Modal("話したいことを出す", [field("話したいこと", long=True, limit=300, hint="例: 2面の難しさを下げるか決めたい")], done))
+
+
+@on("topic_up")
+async def topic_up(bot, i, category_id, note_id):
+    bot.need_member(i.user, category_id)
+    note = own_note(bot.store, category_id, note_id)
+    if note["user_id"] == i.user.id:
+        raise Refuse("自分が出した議題です。")
+    room = get(bot.store, note["thread_id"])
+    if room and room["status"] != "open":
+        raise Refuse("この議題の会議は、もう終わっています。")
+    # もう一度押すと取り消せる
+    if not bot.store.run("INSERT OR IGNORE INTO likes VALUES(?,?)", note["message_id"], i.user.id).rowcount:
+        bot.store.run("DELETE FROM likes WHERE message_id=? AND user_id=?", note["message_id"], i.user.id)
+    n = backers(bot.store, note)
+    await i.response.edit_message(content=cut(i.message.content.split("\n🙋 話したい人")[0], 1850) + (f"\n🙋 話したい人: ほか{n}人" if n else ""))
+    await (refresh(bot, room["thread_id"]) if room else desk.put(bot, category_id, "meet"))
+
+
+def own_note(store, category_id, note_id):
+    note = store.one("SELECT * FROM notes WHERE id=? AND category_id=? AND kind IN ('topic','suggest')", note_id, category_id)
+    if not note:
+        raise Refuse("この議題は、もうありません。")
+    return note
+
+
+async def ask_extra(bot, i, category_id, text: str = "", note_id: int = 0) -> None:
+    async def done(i, v):
+        bot.need_member(i.user, category_id)
+        at = when.parse(v[1]) if v[1].strip() else now()
+        topics_ = split_lines(v[0])[:10]
+        if not topics_:
+            raise Refuse("話すことを書いてください。")
+        await i.response.defer(ephemeral=True)
+        row = await create(bot, category_id, "meet", f"臨時: {cut(topics_[0], 50)}", at, i.user, special=topics_)
+        # 臨時会議で話すので、次の会議の議題からは外す
+        bot.store.run("DELETE FROM notes WHERE id=? AND thread_id=0 AND kind IN ('topic','suggest')", note_id)
+        await desk.put(bot, category_id, "meet")
+        await say(i, f"臨時会議を開きました → <#{row['thread_id']}>")
+    await i.response.send_modal(Modal("臨時会議を開く（全員に知らせます）", [
+        field("話すこと（1行に1つ）", text, long=True, limit=1000), field("日時（空なら今から）", required=False, limit=30, hint="例: 今日 21:00")], done))
+
+
+@on("meet_extra")
+async def meet_extra(bot, i, category_id, note_id):
+    bot.need_member(i.user, category_id)
+    await ask_extra(bot, i, category_id, own_note(bot.store, category_id, note_id)["text"] if note_id else "", note_id)
+
+
+@on("thread_meet")
+async def thread_meet(bot, i, category_id, thread_id):
+    """#議論 のスレッドから、会議に持っていく。"""
+    bot.need_member(i.user, category_id)
+    text = f"{cut(i.channel.name, 200)} <#{thread_id}>"
+
+    async def later(i):
+        if not bot.store.once(category_id, f"thread_meet:{thread_id}:{(next_meet(bot.store, category_id) or {'thread_id': 0})['thread_id']}"):
+            raise Refuse("この話は、もう次の会議に載っています。")
+        await i.response.edit_message(content="載せています…", view=None)
+        await i.edit_original_response(content=await propose(bot, category_id, text, i.user))
+    await say(i, "いつ話しますか？", view=SafeView().button("次の会議で話す", later, GREEN).button("臨時会議を開く", lambda i: ask_extra(bot, i, category_id, text)))
+
+
+def worries(bot, category_id) -> list[tuple[str, str]]:
+    """話し合ったほうがよさそうなこと。(同じものを2回出さないための印, 文)。AIは使わない。"""
+    store, c, found = bot.store, category_id, []
+    old = now() - 2 * int(bot.settings.number(c, "stale_days")) * DAY
+    for r in store.all("SELECT * FROM issues WHERE category_id=? AND state='open' AND status IN ('対応中','レビュー待ち','確認待ち') AND active_at<? ORDER BY active_at", c, old):
+        if not tracker.is_away(store, r["assignee_id"]):
+            found.append((f"issue:{r['number']}:{r['active_at']}", f"#{r['number']} {cut(r['title'], 60)} が{(now() - r['active_at']) // DAY}日止まっている（{r['status']}）"))
+    for r in tracker.releases(store, c):
+        left = store.one("SELECT COUNT(*) AS n FROM issues WHERE category_id=? AND release=? AND status<>'完了'", c, r["name"])["n"]
+        days = (when.date.fromisoformat(r["day"]) - when.today()).days if r["day"] else 99
+        if 0 <= days <= 7 and left >= 3:
+            found.append((f"release:{r['name']}:{r['day']}", f"「{r['name']}」まであと{days}日で、Issueが{left}件残っている。減らすか、日をずらすか"))
+    for t in todos(store, c):
+        if t["due"] and t["due"] < when.today().isoformat():
+            found.append((f"todo:{t['id']}", f"期限を過ぎた宿題: {todo_line(t)}"))
+    return found
+
+
+async def suggest(bot, category_id) -> None:
+    """会議の予定がないときに、ボットから議題を提案する。1日に1回まで、同じことは1度だけ。"""
+    store, today = bot.store, when.today().isoformat()
+    channel = bot.get_channel(store.place(category_id, "meet"))
+    if not channel or bot.settings.get(category_id, "suggest") != "on" or tracker.quiet(bot, category_id) or when.hour() < 9:
+        return
+    soon = now() + 3 * DAY   # 近い会議があれば、そこで自動の議題に載る
+    if store.one("SELECT 1 FROM rooms WHERE category_id=? AND kind='meet' AND status='open' AND at BETWEEN ? AND ?", category_id, now() - DAY, soon) \
+            or store.one("SELECT 1 FROM regular WHERE category_id=? AND next_at<?", category_id, soon):
+        return
+    fresh = [(k, t) for k, t in worries(bot, category_id) if not store.one("SELECT 1 FROM notices WHERE category_id=? AND key=?", category_id, f"worry:{k}")][:5]
+    if not fresh or not store.once(category_id, f"suggest:{today}"):
+        return
+    for k, _ in fresh:
+        store.once(category_id, f"worry:{k}")
+    note_id = store.insert("notes", category_id=category_id, thread_id=0, kind="suggest", text="\n".join(cut(t, 180) for _, t in fresh), name="ボット")
+    await channel.send(cut("💡 **話し合ったほうがよさそうなことがあります**\n" + "\n".join(f"- {tracker.plain(t)}" for _, t in fresh), 1900), allowed_mentions=QUIET, view=buttons(
+        Act("suggest_add", category_id, note_id, "次の会議で話す", GREEN), Act("meet_extra", category_id, note_id, "臨時会議を開く"), Act("suggest_no", category_id, note_id, "今回は見送る")))
+    await desk.put(bot, category_id, "meet", move=True)
+
+
+@on("suggest_add")
+async def suggest_add(bot, i, category_id, note_id):
+    bot.need_member(i.user, category_id)
+    note = own_note(bot.store, category_id, note_id)
+    await i.response.defer()
+    if not bot.store.run("DELETE FROM notes WHERE id=?", note_id).rowcount:
+        return
+    meet = next_meet(bot.store, category_id)
+    for text in note["text"].splitlines():
+        add_topic(bot.store, category_id, meet["thread_id"] if meet else 0, text, None)
+    await i.edit_original_response(content=cut(f"{i.message.content}\n✅ 次の会議の議題に入れました（{i.user.display_name}）", 1950), view=None)
+    await (refresh(bot, meet["thread_id"]) if meet else desk.put(bot, category_id, "meet"))
+
+
+@on("suggest_no")
+async def suggest_no(bot, i, category_id, note_id):
+    bot.need_member(i.user, category_id)
+    bot.store.run("DELETE FROM notes WHERE id=? AND category_id=? AND kind='suggest'", note_id, category_id)
+    await i.response.edit_message(content=cut(f"{i.message.content}\n↩️ 見送りました（{i.user.display_name}）", 1950), view=None)
 
 
 @on("retro_new")
@@ -531,6 +707,10 @@ async def finish(bot, thread_id, draft: dict, user) -> None:
             for text, n in kept.items():
                 if text not in draft["todo"]:
                     store.run("DELETE FROM notes WHERE id=?", n["id"])
+            meet = next_meet(store, c)
+            for text in draft["open"]:   # 結論が出なかったことは、次の会議に回す
+                if store.once(c, f"carry:{thread_id}:{text}"):
+                    store.insert("notes", category_id=c, thread_id=meet["thread_id"] if meet and meet["thread_id"] != thread_id else 0, kind="topic", text=text, name="前回から")
         store.update("rooms", {"thread_id": thread_id}, status="done", made_at=now())
         day = when.day_of(row["at"]).isoformat()
         name = re.sub(r"[^\w.-]+", "_", row["title"]).strip("_.")[:40] or "無題"
@@ -539,6 +719,8 @@ async def finish(bot, thread_id, draft: dict, user) -> None:
     if thread := await tracker.open_channel(bot, thread_id):
         lines = [f"✅ **{KINDS[kind][1]}を終えました。** 記録は #資料 にあります。", *(f"📌 {x}" for x in draft["decision"]), *(f"📝 {x}" for x in draft["todo"])]
         await thread.send(cut("\n".join(lines), 1900), allowed_mentions=QUIET)
+    if kind != "test":
+        await desk.put(bot, c, "meet")
     await bot.sync_docs(c)
 
 
@@ -615,8 +797,9 @@ async def note_issue(bot, i, category_id, thread_id):
 
 # ---- 見回り ----
 async def tick(bot, category_id) -> None:
-    """定例の準備と、会議の前の知らせ。"""
+    """定例の準備、会議の前の知らせ、議題の提案。"""
     store = bot.store
+    await suggest(bot, category_id)
     if (r := store.one("SELECT * FROM regular WHERE category_id=?", category_id)) and r["next_at"] - now() <= DAY:
         step = r["weeks"] * 7 * DAY
         at = r["next_at"]

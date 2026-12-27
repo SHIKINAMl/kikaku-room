@@ -43,6 +43,7 @@ SPECS = {
     "quiet_to": Spec("静かな時間の終わり", "この時刻に、夜の間の連絡をまとめて知らせる", number=(0, 23), default="7"),
     "idea_likes": Spec("アイデアを企画に進める反応の数", "#アイデア箱 で、投稿した人以外の何人が反応したら声をかけるか", number=(1, 50), default="3", common_only=True),
     "backup_hour": Spec("自動バックアップの時刻", "毎日この時刻を過ぎたら保存する（日本時間）", number=(0, 23), default="4", admin=True, common_only=True),
+    "suggest": Spec("ボットからの議題の提案", "止まった作業や近い公開予定があり、会議の予定がないときに声をかけるか", default="on", choices={"on": "する", "off": "しない"}),
     "asset_root": Spec("素材を置くフォルダ", "リポジトリの中の場所。例: Assets/Art", default="assets"),
     "wait_minutes": Spec("返事を待つ時間（分）", "Claudeの質問に返事がないとき、締め切るまでの時間", number=(1, 1440)),
     "join": Spec("メンバーになる方法", "共通のチャンネルが見える「メンバー」のロールの付け方", default="approve", common_only=True,

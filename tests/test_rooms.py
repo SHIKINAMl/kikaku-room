@@ -131,6 +131,96 @@ class RoomsTest(Base):
         await self.meet(soon(5))
         self.assertIn("音を1つ", self.fields()["📝 残っている宿題"])
 
+    async def test_topics_and_extra_meeting(self):
+        await self.start()
+        box = self.place("meet")
+
+        async def propose(user, text):
+            return await (await self.press("topic_new", user, channel=box)).fill(text)
+        self.assertIn("企画のメンバー", (await self.press("topic_new", self.out, channel=box)).said)
+        self.assertIn("次の会議の議題", (await propose(self.taro, "難しさを下げるか")).said)
+        await propose(self.taro, "音の担当")
+        hard, sound = rooms.notes(self.store, 0, "topic", category_id=self.c)
+        card = box.get_partial_message(sound["message_id"])
+        self.assertIn("自分が出した", (await self.press("topic_up", self.taro, sound["id"], box)).said)
+
+        async def back():
+            i = Press(self.hana, self.g, box, self.bot)
+            i.message = card
+            await HANDLERS["topic_up"](self.bot, i, self.c, sound["id"])
+            return i
+        self.assertIn("ほか1人", (await back()).said)
+        self.assertNotIn("話したい人", (await back()).said)   # もう一度押すと取り消し
+        await back()
+        self.assertIn("音の担当（太郎）　🙋1", box.messages[-1].kw["embed"].description)
+        # 臨時会議には、その話だけを載せる
+        i = await self.press("meet_extra", self.hana, hard["id"], box)
+        self.assertEqual(i.modal.fields[0].default, "難しさを下げるか")
+        await i.fill("難しさを下げるか", "")
+        extra = self.thread()
+        self.assertIn("臨時会議です。**今から", extra.text())
+        self.assertIn(f"<@{self.taro.id}>", extra.text())
+        self.assertNotIn("音の担当", self.fields()["🗒️ 話したいこと"])
+        self.assertEqual([n["text"] for n in rooms.notes(self.store, 0, "topic", category_id=self.c)], ["音の担当"])
+        # 次の会議には、ためた議題が載り、あとから出したものも加わる
+        t = await self.meet()
+        self.assertIn(when.show(when.parse(soon(3))), (await propose(self.hana, "絵の色")).said)
+        lines = self.fields()["🗒️ 話したいこと"].splitlines()
+        self.assertIn("音の担当", lines[0])   # 話したい人が多い順
+        self.assertIn("絵の色", lines[1])
+        # 結論が出なかったことは、次に回す。やり直しても1つだけ
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, ai=False)
+        for _ in range(2):
+            end = await self.press("room_end", self.taro, t.id, t)
+            edit = await (await end.click("直す")).fill("", "", "", "題名をどうするか")
+            await edit.click("この内容で残す")
+        self.assertEqual([n["text"] for n in rooms.notes(self.store, 0, "topic", category_id=self.c)], ["題名をどうするか"])
+
+    async def test_bring_a_thread_to_a_meeting(self):
+        await self.start()
+        thread = await self.topic(kind="talk_ch")
+        i = await self.press("thread_meet", self.taro, thread.id, thread)
+        self.assertIn("次の会議", (await i.click("次の会議で話す")).said)
+        self.assertIn("もう次の会議", (await i.click("次の会議で話す")).said)
+        self.assertIn(f"<#{thread.id}>", rooms.notes(self.store, 0, "topic", category_id=self.c)[0]["text"])
+        await (await i.click("臨時会議")).fill("すり抜け", soon(2))
+        self.assertEqual((self.room()["link"], self.room()["at"]), ("臨時", when.parse(soon(2))))
+
+    async def test_bot_suggests_topics(self):
+        await self.start()
+        n, _ = await self.make_issue()
+        self.store.set_issue(self.c, n, status="対応中", assignee_id=self.taro.id, active_at=now() - 9 * DAY)
+        rooms.add_todo(self.store, self.c, 0, "絵を描く / 花子 / 2020-01-01")
+        box = self.place("meet")
+
+        def said(): return [m for m in box.messages if "💡" in m.content]
+        with patch("app.when.hour", return_value=8):
+            await self.bot.patrol_once()
+        self.assertEqual(said(), [])
+        with patch("app.when.hour", return_value=12):
+            await self.meet(soon(1))   # 会議が近ければ、声をかけない
+            await self.bot.patrol_once()
+            self.assertEqual(said(), [])
+            self.store.run("UPDATE rooms SET status='done'")
+            self.bot.settings.set(self.c, "suggest", "off")
+            await self.bot.patrol_once()
+            self.assertEqual(said(), [])
+            self.bot.settings.set(self.c, "suggest", "on")
+            for _ in range(2):
+                await self.bot.patrol_once()
+            self.assertEqual(len(said()), 1)
+            self.assertIn("9日止まっている", said()[0].content)
+            self.assertIn("絵を描く", said()[0].content)
+            self.store.run("DELETE FROM notices WHERE key LIKE 'suggest:%'")   # 次の日も、同じことは出さない
+            await self.bot.patrol_once()
+            self.assertEqual(len(said()), 1)
+        note = self.store.one("SELECT * FROM notes WHERE kind='suggest'")["id"]
+        i = await self.press("meet_extra", self.taro, note, box)
+        self.assertIn("絵を描く", i.modal.fields[0].default)
+        await self.press("suggest_add", self.taro, note, box)
+        self.assertEqual(len(rooms.notes(self.store, 0, "topic", category_id=self.c)), 2)
+        self.assertIn("もうありません", (await self.press("suggest_add", self.taro, note, box)).said)
+
     async def test_meeting_without_ai(self):
         await self.start(link=False)
         self.bot.cfg = dataclasses.replace(self.bot.cfg, ai=False)

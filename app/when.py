@@ -78,3 +78,7 @@ def show_day(day: str | date) -> str:
 
 def day_of(at: int) -> date:
     return datetime.fromtimestamp(at, JST).date()
+
+
+def hour() -> int:
+    return datetime.now(JST).hour

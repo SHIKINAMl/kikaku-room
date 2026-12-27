@@ -28,7 +28,7 @@ async def opened(bot, thread, starter, category_id, kind: str) -> None:
     bot.store.run("INSERT OR IGNORE INTO topics VALUES(?,?,?,?)", thread.id, category_id, kind, starter.author.id)
     call = f"{bot.user.mention} と呼ぶと、Claudeも話し合いに参加します。" if bot.cfg.ai else ""
     await thread.send(f"話がまとまったら「Issueにする」を押してください。{call}",
-                      view=buttons(Act("topic_issue", category_id, thread.id, "Issueにする", BLUE), *([Act("poll_new", category_id, thread.id, "投票で決める")] if kind == "talk" else [])), allowed_mentions=QUIET)
+                      view=buttons(Act("topic_issue", category_id, thread.id, "Issueにする", BLUE), *([Act("poll_new", category_id, thread.id, "投票で決める"), Act("thread_meet", category_id, thread.id, "会議で話す")] if kind == "talk" else [])), allowed_mentions=QUIET)
     if kind == "bug" and bot.cfg.ai:
         try:
             data = ai.parse_json(await bot.ask(category_id, CHECK, f"題名: {thread.name}\n本文: {starter.clean_content}\n添付: {len(starter.attachments)}個"))

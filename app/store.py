@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+# AUTOINCREMENT は、消した番号を使い回さないため。古いボタンが別のものを指さないようにする
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects(
   category_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
@@ -44,23 +45,23 @@ CREATE TABLE IF NOT EXISTS rooms(
   thread_id INTEGER PRIMARY KEY, category_id INTEGER, kind TEXT, title TEXT, at INTEGER, status TEXT DEFAULT 'open', host_id INTEGER,
   card_id INTEGER, head_id INTEGER, stage INTEGER DEFAULT 0, link TEXT DEFAULT '', transcript TEXT DEFAULT '', made_at INTEGER);
 CREATE TABLE IF NOT EXISTS notes(
-  id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, kind TEXT, text TEXT, user_id INTEGER, name TEXT DEFAULT '',
+  id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, thread_id INTEGER, kind TEXT, text TEXT, user_id INTEGER, name TEXT DEFAULT '',
   due TEXT, done INTEGER DEFAULT 0, message_id INTEGER, UNIQUE(message_id, kind));
 CREATE TABLE IF NOT EXISTS rsvps(thread_id INTEGER, user_id INTEGER, answer TEXT, PRIMARY KEY(thread_id, user_id));
 CREATE TABLE IF NOT EXISTS regular(category_id INTEGER PRIMARY KEY, title TEXT, next_at INTEGER, weeks INTEGER);
 CREATE TABLE IF NOT EXISTS polls(
-  id INTEGER PRIMARY KEY, category_id INTEGER, channel_id INTEGER, message_id INTEGER, kind TEXT, question TEXT, options TEXT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, channel_id INTEGER, message_id INTEGER, kind TEXT, question TEXT, options TEXT,
   author_id INTEGER, closes_at INTEGER, done INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS votes(poll_id INTEGER, user_id INTEGER, picks TEXT, PRIMARY KEY(poll_id, user_id));
 CREATE TABLE IF NOT EXISTS ideas(message_id INTEGER PRIMARY KEY, thread_id INTEGER, user_id INTEGER, text TEXT, offered INTEGER DEFAULT 0, category_id INTEGER);
 CREATE TABLE IF NOT EXISTS likes(message_id INTEGER, user_id INTEGER, PRIMARY KEY(message_id, user_id));
 CREATE TABLE IF NOT EXISTS shelf(message_id INTEGER PRIMARY KEY, text TEXT, tags TEXT, user_id INTEGER);
 CREATE TABLE IF NOT EXISTS ads(message_id INTEGER PRIMARY KEY, thread_id INTEGER, user_id INTEGER, text TEXT, until TEXT, done INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS deadlines(id INTEGER PRIMARY KEY, name TEXT, day TEXT, note TEXT, user_id INTEGER, told INTEGER DEFAULT 99);
+CREATE TABLE IF NOT EXISTS deadlines(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, day TEXT, note TEXT, user_id INTEGER, told INTEGER DEFAULT 99);
 CREATE TABLE IF NOT EXISTS away(user_id INTEGER PRIMARY KEY, name TEXT, until TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS night(category_id INTEGER, user_id INTEGER, url TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS recs(
-  id INTEGER PRIMARY KEY, category_id INTEGER, thread_id INTEGER, voice_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'consent', people TEXT DEFAULT '{}');
+  id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, thread_id INTEGER, voice_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'consent', people TEXT DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS joins(user_id INTEGER PRIMARY KEY, name TEXT, status TEXT DEFAULT '承認待ち', note TEXT DEFAULT '', msg_id INTEGER);
 CREATE TABLE IF NOT EXISTS docs(
   category_id INTEGER, path TEXT, hash TEXT, head_msg INTEGER, thread_id INTEGER,
