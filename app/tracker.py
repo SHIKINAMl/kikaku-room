@@ -16,7 +16,6 @@ from .workspace import DOCS_BRANCH, JST
 
 log = logging.getLogger(__name__)
 DAY = 86400
-EXPO = "展示会"
 OPEN, WORKING, REVIEW, CHECK, DONE = "募集中", "対応中", "レビュー待ち", "確認待ち", "完了"
 ACTIVE = (WORKING, REVIEW)
 AREA_MARK = "触る場所:"
@@ -75,7 +74,7 @@ async def tell(bot, row, text: str, view=None, ping=False) -> None:
 def add_issue(store, category_id, data: dict, **values) -> None:
     logins = [a["login"] for a in data.get("assignees") or []]
     values = {"category_id": category_id, "number": data["number"], "title": data["title"], "url": data["html_url"],
-              "state": data["state"], "active_at": now(), "expo": int((data.get("milestone") or {}).get("title") == EXPO),
+              "state": data["state"], "active_at": now(), "release": (data.get("milestone") or {}).get("title"),
               "assignee_login": logins[0] if logins else None, "assignee_id": store.user_of(logins[0]) if logins else None,
               "status": DONE if data["state"] == "closed" else WORKING if logins else OPEN, **values}
     store.run(f"INSERT OR IGNORE INTO issues({', '.join(values)}) VALUES({', '.join('?' * len(values))})", *values.values())
@@ -325,7 +324,7 @@ async def on_issue(bot, c, data, quiet, by_pr=False) -> None:
             row = store.issue(c, n)
             await feed(bot, c, f"📌 新しいIssue {link(row)}", buttons(Act("claim", c, n, "自分がやる", GREEN)))
         return
-    store.set_issue(c, n, title=data["title"], expo=int((data.get("milestone") or {}).get("title") == EXPO))
+    store.set_issue(c, n, title=data["title"], release=(data.get("milestone") or {}).get("title"))
     logins = [a["login"] for a in data["assignees"]]
     if row["assignee_login"] and not logins:
         store.set_issue(c, n, assignee_id=None, assignee_login=None, status=OPEN if row["status"] == WORKING else row["status"])
@@ -524,6 +523,7 @@ async def round_trip(bot, category_id, count: int) -> None:
     await poll(bot, category_id)
     if count % 5 == 0:
         await poll_branches(bot, category_id)
+        await poll_releases(bot, category_id)
         try:
             await poll_ci(bot, category_id)
         except GitHubError as e:
@@ -536,24 +536,36 @@ async def round_trip(bot, category_id, count: int) -> None:
 
 
 # ---- 状況の一覧 ----
-def expo_line(store, p) -> str:
-    if not p["expo_date"]:
-        return ""
-    rows = store.all("SELECT * FROM issues WHERE category_id=? AND expo=1", p["category_id"])
-    days = (date.fromisoformat(p["expo_date"]) - datetime.now(JST).date()).days
-    left = [r for r in rows if r["status"] != DONE]
-    return f"{p['expo_date']}（{'あと' + str(days) + '日' if days >= 0 else '終了'}）　残り{len(left)}件 / 全{len(rows)}件"
+def releases(store, category_id) -> list:
+    """これからの公開予定。近い順。"""
+    return store.all("SELECT * FROM releases WHERE category_id=? AND done=0 ORDER BY day IS NULL, day, name", category_id)
 
 
-def board_embed(store, p) -> discord.Embed:
+def release_lines(store, category_id) -> list[str]:
+    lines = []
+    for r in releases(store, category_id):
+        rows = store.all("SELECT status FROM issues WHERE category_id=? AND release=?", category_id, r["name"])
+        left = sum(x["status"] != DONE for x in rows)
+        when = "日付は未定"
+        if r["day"]:
+            days = (date.fromisoformat(r["day"]) - datetime.now(JST).date()).days
+            when = f"{r['day']}（" + (f"あと{days}日" if days > 0 else "今日" if days == 0 else f"{-days}日過ぎています") + "）"
+        lines.append(f"**{discord.utils.escape_markdown(plain(r['name']))}**　{when}　" + (f"残り{left}件 / 全{len(rows)}件" if rows else "Issueはまだありません"))
+    return lines
+
+
+def board_embed(store, p, view: str = "all") -> discord.Embed:
     c = p["category_id"]
     embed = discord.Embed(title=f"📊 {p['name']} の状況", url=f"https://github.com/{p['repo']}")
-    if line := expo_line(store, p):
-        embed.add_field(name="🎪 展示会", value=line, inline=False)
+    if lines := release_lines(store, c):
+        embed.add_field(name="🚩 次の公開予定" if view == "next" else "🚩 公開予定", value=fit(lines[:1] if view == "next" else lines), inline=False)
+    order = [r["name"] for r in releases(store, c)]
     for status in (WORKING, REVIEW, CHECK, OPEN):
-        rows = store.all("SELECT * FROM issues WHERE category_id=? AND status=? ORDER BY expo DESC, number", c, status)
+        rows = store.all("SELECT * FROM issues WHERE category_id=? AND status=? ORDER BY number", c, status)
+        # 近い公開予定のものから並べる
+        rows.sort(key=lambda r: order.index(r["release"]) if r["release"] in order else len(order))
         if rows:
-            lines = [f"{'🎪' if r['expo'] else '・'}{link(r, 35)}" + ("" if status == OPEN else f" {owner(store, r)}") for r in rows]
+            lines = [f"{'🚩' if order and r['release'] == order[0] else '・'}{link(r, 35)}" + ("" if status == OPEN else f" {owner(store, r)}") for r in rows]
             embed.add_field(name=f"{status}（{len(rows)}）", value=fit(lines), inline=False)
     marks = {"success": " ✅", "failure": " ❌", "running": " ⏳"}
     if prs := store.all("SELECT * FROM prs WHERE category_id=? AND state IN ('open','draft') ORDER BY number", c):
@@ -585,7 +597,7 @@ async def board(bot, category_id) -> None:
     if not channel or not p["repo"]:
         return
     await status_file(bot, category_id)
-    embed = board_embed(bot.store, p)
+    embed = board_embed(bot.store, p, bot.settings.get(category_id, "release_view"))
     digest_ = hashlib.sha256(json.dumps(embed.to_dict(), ensure_ascii=False).encode()).hexdigest()
     if p["board_msg"] and p["board_hash"] == digest_:
         return
@@ -621,39 +633,69 @@ async def status_file(bot, category_id) -> None:
 
 async def report(bot, category_id) -> str:
     store, since = bot.store, now() - 7 * DAY
-    lines = [f"Issue #{r['number']} {r['title']} [{r['status']}]{' 展示会' if r['expo'] else ''}" for r in
+    lines = [f"Issue #{r['number']} {r['title']} [{r['status']}]{' ' + r['release'] + '向け' if r['release'] else ''}" for r in
              store.all("SELECT * FROM issues WHERE category_id=? AND (state='open' OR active_at>?) ORDER BY number LIMIT 100", category_id, since)]
     lines += [f"PR #{r['number']} {r['title']} [{r['state']}]" for r in store.all("SELECT * FROM prs WHERE category_id=? ORDER BY number DESC LIMIT 30", category_id)]
     lines += [f"コミット {r['title']}" for r in store.all("SELECT * FROM commits WHERE category_id=? AND at>? ORDER BY at LIMIT 150", category_id, since)]
-    p = store.project(category_id)
     return await bot.ask(category_id, (
         "チームの1週間の進み具合を日本語でまとめます。順番は、進んだこと、今やっていること、止まっていそうなこと、次に決めるとよいこと。"
-        "箇条書きで全体400字以内。資料にないことは書かない。個人の評価はしない。"), f"展示会: {expo_line(store, p) or 'なし'}\n" + "\n".join(lines))
+        "箇条書きで全体400字以内。資料にないことは書かない。個人の評価はしない。"), f"公開予定:\n{chr(10).join(release_lines(store, category_id)) or 'なし'}\n" + "\n".join(lines))
 
 
 # ---- コマンドから使うもの ----
-async def set_expo(bot, category_id, day: str) -> None:
+async def save_release(bot, category_id, name: str, day: str) -> None:
     try:
         date.fromisoformat(day)
     except ValueError:
         raise Refuse("日付は 2027-02-10 の形で書いてください。") from None
-    p = bot.need_repo(category_id)
-    made = await bot.github.milestone(p["repo"], p["expo_number"], EXPO, day)
-    bot.store.set_project(category_id, expo_date=day, expo_number=made["number"])
+    p, name = bot.need_repo(category_id), " ".join(name.split())
+    old = bot.store.one("SELECT * FROM releases WHERE category_id=? AND name=?", category_id, name)
+    if not old and len(releases(bot.store, category_id)) >= 20:
+        raise Refuse("公開予定は20件までです。終わったものを `/release done` で片付けてください。")
+    made = await bot.github.save_milestone(p["repo"], name, day, old["number"] if old else None)
+    bot.store.run("REPLACE INTO releases VALUES(?,?,?,?,0)", category_id, name, day, made["number"])
     await board(bot, category_id)
 
 
-async def toggle_expo(bot, category_id, number: int) -> bool:
+def need_release(store, category_id, name: str):
+    row = store.one("SELECT * FROM releases WHERE category_id=? AND name=? AND done=0", category_id, name)
+    if not row:
+        raise Refuse("その公開予定はありません。`/release set` で登録できます。")
+    return row
+
+
+async def finish_release(bot, category_id, name: str) -> list:
+    """公開が終わったら片付ける。残っているIssueを返す。"""
+    p, row = bot.need_repo(category_id), need_release(bot.store, category_id, name)
+    await bot.github.close_milestone(p["repo"], row["number"])
+    bot.store.run("UPDATE releases SET done=1 WHERE category_id=? AND name=?", category_id, name)
+    await board(bot, category_id)
+    return bot.store.all("SELECT * FROM issues WHERE category_id=? AND release=? AND status<>? ORDER BY number", category_id, name, DONE)
+
+
+async def mark_release(bot, category_id, number: int, name: str | None) -> None:
     p, row = bot.need_repo(category_id), bot.store.issue(category_id, number)
     if not row:
         raise Refuse("そのIssueはありません。")
-    if not p["expo_number"]:
-        raise Refuse("先に `/expo date` で展示会の日を決めてください。")
-    on_ = not row["expo"]
-    await bot.github.edit_issue(p["repo"], number, milestone=p["expo_number"] if on_ else None)
-    bot.store.set_issue(category_id, number, expo=int(on_))
+    target = need_release(bot.store, category_id, name) if name else None
+    await bot.github.edit_issue(p["repo"], number, milestone=target["number"] if target else None)
+    bot.store.set_issue(category_id, number, release=name)
     await board(bot, category_id)
-    return on_
+
+
+async def poll_releases(bot, category_id) -> None:
+    """GitHubの画面で作ったり直したりした予定（マイルストーン）も取り込む。"""
+    store = bot.store
+    found = {m["number"]: m for m in await bot.github.milestones(store.project(category_id)["repo"])}
+    for r in releases(store, category_id):
+        m = found.get(r["number"])
+        if m and m["title"] != r["name"]:
+            store.run("DELETE FROM releases WHERE category_id=? AND name=?", category_id, r["name"])
+            store.run("UPDATE issues SET release=? WHERE category_id=? AND release=?", m["title"], category_id, r["name"])
+        elif not m:
+            store.run("UPDATE releases SET done=1 WHERE category_id=? AND name=?", category_id, r["name"])
+    for n, m in found.items():
+        store.run("REPLACE INTO releases VALUES(?,?,?,?,0)", category_id, m["title"], (m["due_on"] or "")[:10] or None, n)
 
 
 async def use_file(bot, category_id, user, path: str) -> list[str]:

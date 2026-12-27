@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS projects(
   lead_id INTEGER, deputy_id INTEGER, sheet TEXT DEFAULT '', contact TEXT DEFAULT '', no_reply TEXT DEFAULT '',
   roles_msg INTEGER, confirmed INTEGER DEFAULT 0,
   repo TEXT, base TEXT, public INTEGER DEFAULT 0, push_docs INTEGER DEFAULT 0, polled_at INTEGER,
-  board_msg INTEGER, board_hash TEXT, expo_date TEXT, expo_number INTEGER, digest_day TEXT, archived INTEGER DEFAULT 0);
+  board_msg INTEGER, board_hash TEXT, digest_day TEXT, archived INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(channel_id INTEGER PRIMARY KEY, session_id TEXT, last_msg INTEGER);
 CREATE TABLE IF NOT EXISTS topics(thread_id INTEGER PRIMARY KEY, category_id INTEGER, kind TEXT, author_id INTEGER);
 CREATE TABLE IF NOT EXISTS members(
@@ -22,7 +22,9 @@ CREATE TABLE IF NOT EXISTS accounts(user_id INTEGER PRIMARY KEY, login TEXT UNIQ
 CREATE TABLE IF NOT EXISTS issues(
   category_id INTEGER, number INTEGER, title TEXT, url TEXT, state TEXT DEFAULT 'open', status TEXT DEFAULT '募集中',
   thread_id INTEGER, reporter_id INTEGER, assignee_id INTEGER, assignee_login TEXT, checker_id INTEGER,
-  areas TEXT DEFAULT '', expo INTEGER DEFAULT 0, active_at INTEGER, nudged_at INTEGER, PRIMARY KEY(category_id, number));
+  areas TEXT DEFAULT '', release TEXT, active_at INTEGER, nudged_at INTEGER, PRIMARY KEY(category_id, number));
+CREATE TABLE IF NOT EXISTS releases(
+  category_id INTEGER, name TEXT, day TEXT, number INTEGER, done INTEGER DEFAULT 0, PRIMARY KEY(category_id, name));
 CREATE TABLE IF NOT EXISTS prs(
   category_id INTEGER, number INTEGER, title TEXT, url TEXT, state TEXT, issue INTEGER, author TEXT, branch TEXT,
   head TEXT, ci TEXT, PRIMARY KEY(category_id, number));

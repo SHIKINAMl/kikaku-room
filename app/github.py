@@ -117,14 +117,21 @@ class GitHub:
     async def comments(self, repo, since: str):
         return await self.pages(f"/repos/{repo}/issues/comments", {"since": since, "sort": "updated"}, 2)
 
-    async def milestone(self, repo, number, title, due):
-        body = {"title": title, "due_on": f"{due}T14:59:59Z"}
+    async def milestones(self, repo):
+        return await self.pages(f"/repos/{repo}/milestones", {"state": "open"}, 1)
+
+    async def save_milestone(self, repo, title, day, number=None):
+        """GitHubのマイルストーンを作るか、日付を直す。日付だけが使われるので、時刻は日がずれない正午にする。"""
+        body = {"title": title, "due_on": f"{day}T12:00:00Z", "state": "open"}
+        if not number:
+            found = await self.pages(f"/repos/{repo}/milestones", {"state": "all"}, 2)
+            number = next((m["number"] for m in found if m["title"] == title), None)
         if number:
             return await self.request("PATCH", f"/repos/{repo}/milestones/{number}", body=body)
-        for m in await self.pages(f"/repos/{repo}/milestones", {"state": "all"}, 1):
-            if m["title"] == title:
-                return await self.request("PATCH", f"/repos/{repo}/milestones/{m['number']}", body={**body, "state": "open"})
         return await self.request("POST", f"/repos/{repo}/milestones", body=body)
+
+    async def close_milestone(self, repo, number):
+        return await self.request("PATCH", f"/repos/{repo}/milestones/{number}", body={"state": "closed"})
 
     # PR
     async def pulls(self, repo):

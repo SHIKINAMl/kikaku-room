@@ -194,12 +194,13 @@ class FakeGitHub:
 
     def __init__(self):
         self.items, self.prs, self.notes, self.tree, self.files = {}, {}, [], {}, None
+        self.goals = {}
         self.private, self.count, self.ci_result = True, itertools.count(1), "success"
 
     def new_issue(self, title, body="", labels=(), milestone=None):
         n = next(self.count)
         self.items[n] = {"number": n, "title": title, "body": body, "html_url": f"https://github.com/o/r/issues/{n}", "state": "open",
-                         "assignees": [], "labels": list(labels), "milestone": {"title": "展示会"} if milestone else None}
+                         "assignees": [], "labels": list(labels), "milestone": self.goals.get(milestone)}
         return self.items[n]
 
     def new_pull(self, title, author, branch, body="", draft=False):
@@ -229,14 +230,21 @@ class FakeGitHub:
         if "assignees" in v:
             v["assignees"] = [{"login": x} for x in v["assignees"]]
         if "milestone" in v:
-            v["milestone"] = {"title": "展示会"} if v["milestone"] else None
+            v["milestone"] = self.goals.get(v["milestone"])
         v.pop("state_reason", None)
         self.items[n].update(v)
 
     async def comment(self, repo, n, text):
         self.notes.append({"id": next(self.count), "body": text, "updated_at": stamp(), "issue_url": f"https://x/issues/{n}"})
     async def comments(self, repo, since): return self.notes
-    async def milestone(self, repo, number, title, due): return {"number": 9}
+    async def milestones(self, repo): return [m for m in self.goals.values() if m["state"] == "open"]
+
+    async def save_milestone(self, repo, title, day, number=None):
+        n = number or next(self.count)
+        self.goals[n] = {"number": n, "title": title, "due_on": f"{day}T08:00:00Z", "state": "open"}
+        return self.goals[n]
+
+    async def close_milestone(self, repo, number): self.goals[number]["state"] = "closed"
     async def pulls(self, repo): return list(reversed(self.prs.values()))
     async def pull(self, repo, n): return self.prs[n]
     async def diff(self, repo, n): return "+x"

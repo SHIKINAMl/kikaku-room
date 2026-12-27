@@ -24,6 +24,8 @@ SPECS = {
     "wip": Spec("同時に担当できる件数", "1人が同時に持てるIssueの数", number=(1, 20), default="2"),
     "stale_days": Spec("動きがないとみなす日数", "担当者に「続けますか？」と聞くまでの日数", number=(1, 60), default="3"),
     "digest_hour": Spec("1日のまとめの時刻", "コミットのまとめを出す時刻（日本時間、0〜23時）", number=(0, 23), default="21"),
+    "release_view": Spec("公開予定の見せ方", "#進捗 の一覧に、公開予定をどこまで出すか", default="all",
+                         choices={"all": "まとめて", "next": "最も近いものだけ"}),
     "wait_minutes": Spec("返事を待つ時間（分）", "Claudeの質問に返事がないとき、締め切るまでの時間", number=(1, 1440)),
     "turn_limit": Spec("1回の上限（ドル）", "1回の呼びかけで使う費用の目安の上限", number=(0.05, 100), admin=True),
     "monthly_limit": Spec("企画の月の上限（ドル）", "1つの企画が1か月に使える費用", number=(0, 10000), admin=True),

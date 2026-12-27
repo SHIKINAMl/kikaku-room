@@ -227,7 +227,7 @@ class Bot(discord.Client):
         viewer, member, lead = (guild.get_role(p[k]) for k in ("viewer_role", "member_role", "lead_role"))
         rules = overwrites(guild, guild.me, viewer, member, lead)
         for key, name, topic, tags in (("bug_ch", "バグ報告", "1件につき1つ。何をしたら、どうなったかを書いてください。", []),
-                                       ("talk_ch", "議論", "新機能、仕様変更、展示会版など。1つの話題につき1つ。", topics.TAGS)):
+                                       ("talk_ch", "議論", "新機能、仕様変更、公開の準備など。1つの話題につき1つ。", topics.TAGS)):
             if self.get_channel(p[key] or 0):
                 continue
             try:
@@ -423,10 +423,10 @@ def register(bot: Bot):
 
         async def finish(i, push):
             await i.response.defer(ephemeral=True, thinking=True)
-            for table in ("issues", "prs", "branches", "commits", "notices"):
+            for table in ("issues", "prs", "branches", "commits", "notices", "releases"):
                 store.run(f"DELETE FROM {table} WHERE category_id=?", category_id)
             store.set_project(category_id, repo=data["full_name"], base=data["default_branch"], public=int(not data["private"]), push_docs=int(push),
-                              polled_at=None, board_msg=None, board_hash=None, expo_number=None, expo_date=None)
+                              polled_at=None, board_msg=None, board_hash=None)
             await bot.push_docs(category_id)
             await bot.visit(category_id, 0)
             tip = "" if safe else f"\n⚠️ `{data['default_branch']}` が保護されていません。GitHubの Settings → Rules で、PRなしの変更を禁止するのがおすすめです。"
@@ -545,23 +545,46 @@ def register(bot: Bot):
         rows = store.all("SELECT path FROM uses WHERE category_id=?", p["category_id"]) if p else []
         return [app_commands.Choice(name=r["path"][-100:], value=r["path"]) for r in rows if current in r["path"] and len(r["path"]) <= 100][:25]
 
-    expo = app_commands.Group(name="expo", description="展示会に向けた準備", guild_only=True)
+    release = app_commands.Group(name="release", description="公開予定（仮公開、展示会、マスターアップなど）", guild_only=True)
 
-    @expo.command(name="date", description="展示会の日を決める")
-    @app_commands.describe(day="例: 2027-02-10")
-    async def expo_date(i: discord.Interaction, day: str):
+    async def planned(i, current: str):
+        p = bot.project_of(i.channel)
+        names = [r["name"] for r in tracker.releases(store, p["category_id"])] if p else []
+        return [app_commands.Choice(name=n, value=n) for n in names if current in n and len(n) <= 100][:25]
+
+    @release.command(name="set", description="公開予定を登録する。同じ名前なら日付を変える")
+    @app_commands.describe(name="例: 仮公開、展示会、マスターアップ", day="例: 2027-02-10")
+    @app_commands.autocomplete(name=planned)
+    async def release_set(i: discord.Interaction, name: app_commands.Range[str, 1, 50], day: str):
         category_id = here(i, bot.need_lead)
         await i.response.defer()
-        await tracker.set_expo(bot, category_id, day.strip())
-        await i.followup.send(f"🎪 展示会は **{day.strip()}** です。必要なIssueに `/expo mark` で印を付けてください。")
+        await tracker.save_release(bot, category_id, name, day.strip())
+        await i.followup.send(f"🚩 **{name}** を **{day.strip()}** に設定しました。Issueは `/release mark` でひも付けられます。")
 
-    @expo.command(name="mark", description="Issueの展示会の印を付け外しする")
-    async def expo_mark(i: discord.Interaction, number: int):
+    @release.command(name="mark", description="Issueを公開予定にひも付ける。名前を空にすると外す")
+    @app_commands.autocomplete(name=planned)
+    async def release_mark(i: discord.Interaction, number: int, name: str | None = None):
         category_id = here(i)
         await i.response.defer()
-        on_ = await tracker.toggle_expo(bot, category_id, number)
-        await i.followup.send(f"🎪 #{number} を展示会向けに{'しました' if on_ else 'する印を外しました'}。")
-    tree.add_command(expo)
+        await tracker.mark_release(bot, category_id, number, name)
+        await i.followup.send(f"🚩 #{number} を **{name}** に向けたものにしました。" if name else f"🚩 #{number} を公開予定から外しました。")
+
+    @release.command(name="done", description="終わった公開予定を片付ける")
+    @app_commands.autocomplete(name=planned)
+    async def release_done(i: discord.Interaction, name: str):
+        category_id = here(i, bot.need_lead)
+        await i.response.defer()
+        left = await tracker.finish_release(bot, category_id, name)
+        text = f"🎉 **{name}** を終わりにしました。おつかれさまでした！"
+        if left:
+            text += f"\n残っているIssueが{len(left)}件あります。必要なら、次の予定に `/release mark` で移してください。\n" + "\n".join(f"- {tracker.link(r, 50)}" for r in left[:10])
+        await i.followup.send(cut(text, 1900))
+
+    @release.command(name="list", description="公開予定をすべて見る")
+    async def release_list(i: discord.Interaction):
+        lines = tracker.release_lines(store, bot.need_repo(here(i))["category_id"])
+        await say(i, "\n".join(f"🚩 {x}" for x in lines) or "まだ公開予定がありません。まとめ役が `/release set` で登録できます。")
+    tree.add_command(release)
 
     @tree.error
     async def on_error(i: discord.Interaction, error):

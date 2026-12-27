@@ -209,7 +209,6 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         shown = await edit.fill("別の題名", "本文", "a、b")
         self.assertIn("別の題名", shown.said)
         self.assertNotIn("似たIssue", shown.said)
-        self.assertIn("展示会向け: はい", [b.label for b in (await shown.click("展示会向け")).view.children])
 
     async def test_limits_and_overlap(self):
         await self.start()
@@ -286,17 +285,43 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await tracker.nudge(self.bot, self.c)
         self.assertEqual(self.issue(n)["status"], tracker.OPEN)
 
-    async def test_expo_board_report(self):
+    async def test_releases_board_report(self):
         await self.start()
         n, _ = await self.make_issue()
-        self.assertIn("形で", (await self.cmd("expo date", self.boss, self.ch("plan_ch"), "2月")).said)
-        self.assertIn("先に", (await self.cmd("expo mark", self.taro, self.ch("plan_ch"), n)).said)
-        await self.cmd("expo date", self.boss, self.ch("plan_ch"), "2099-02-10")
-        await self.cmd("expo mark", self.taro, self.ch("plan_ch"), n)
+        plan = self.ch("plan_ch")
+        self.assertIn("形で", (await self.cmd("release set", self.boss, plan, "展示会", "2月")).said)
+        self.assertIn("まとめ役か", (await self.cmd("release set", self.taro, plan, "展示会", "2099-02-10")).said)
+        self.assertIn("ありません", (await self.cmd("release mark", self.taro, plan, n, "展示会")).said)
+        for name, day in (("マスターアップ", "2099-06-01"), ("展示会", "2099-02-10"), ("仮公開", "2099-04-01")):
+            await self.cmd("release set", self.boss, plan, name, day)
+        await self.cmd("release mark", self.taro, plan, n, "展示会")
         await self.go_poll()
-        self.assertTrue(self.issue(n)["expo"])
-        board = self.ch("progress_ch").get_partial_message(self.p()["board_msg"]).kw["embed"]
-        self.assertIn("残り1件 / 全1件", board.fields[0].value)
+        self.assertEqual(self.issue(n)["release"], "展示会")
+
+        def goals():
+            f = self.ch("progress_ch").get_partial_message(self.p()["board_msg"]).kw["embed"].fields[0]
+            return f.value.strip().splitlines()
+        self.assertEqual([x.split("**")[1] for x in goals()], ["展示会", "仮公開", "マスターアップ"])
+        self.assertIn("残り1件 / 全1件", goals()[0])
+        self.bot.settings.set(self.c, "release_view", "next")
+        await self.go_poll()
+        self.assertEqual(len(goals()), 1)
+        # 下書きの画面で選ぶ
+        m, _ = await self.make_issue(title="得点の保存", release="仮公開")
+        self.assertEqual((self.issue(m)["release"], self.gh.items[m]["milestone"]["title"]), ("仮公開", "仮公開"))
+        # GitHubの画面で名前と日付を変え、新しい予定も作った
+        next(g for g in self.gh.goals.values() if g["title"] == "仮公開").update(title="体験版", due_on="2099-01-05T08:00:00Z")
+        self.gh.goals[900] = {"number": 900, "title": "日付なし", "due_on": None, "state": "open"}
+        await self.go_poll()
+        self.assertEqual([r["name"] for r in tracker.releases(self.store, self.c)], ["体験版", "展示会", "マスターアップ", "日付なし"])
+        self.assertEqual(self.issue(m)["release"], "体験版")
+        self.assertIn("残っているIssueが1件", (await self.cmd("release done", self.boss, plan, "展示会")).said)
+        await self.go_poll()
+        said = (await self.cmd("release list", self.taro, plan)).said
+        self.assertIn("日付は未定", said)
+        self.assertNotIn("展示会", said)
+        await self.cmd("release mark", self.taro, plan, n)
+        self.assertIsNone(self.gh.items[n]["milestone"])
         for k in range(100, 200):
             self.store.run("INSERT INTO issues(category_id,number,title,url) VALUES(?,?,?,?)", self.c, k, "長" * 200, "https://github.com/o/r/issues/1")
             self.store.run("INSERT INTO branches VALUES(?,?,?,?,?,?,?,?,?)", self.c, f"b{k}", "s", "m", "x", 1, 0, "[]", now())

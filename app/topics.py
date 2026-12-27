@@ -9,7 +9,7 @@ from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, buttons, field
 
 log = logging.getLogger(__name__)
 KINDS = {"bug": "バグ", "feature": "新機能", "change": "仕様変更", "task": "作業"}
-TAGS = ["新機能", "仕様変更", "展示会", "相談"]
+TAGS = ["新機能", "仕様変更", "公開準備", "相談"]
 
 CHECK = """バグ報告を読み、直す人が再現するのに足りない情報だけを、報告した人への短い質問にします。
 見る点: 何をしたら起きたか、どうなるはずだったか、実際どうなったか、毎回起きるか、環境（端末や版）。
@@ -20,7 +20,7 @@ DRAFT = """チームの話し合いから、GitHubのIssueの下書きを日本�
 - 1件が1〜2日で終わる大きさにする。大きすぎる場合は、最初の1件にしぼり、残りを rest に書く。
 - areas は、変わりそうなファイル、フォルダ、機能の名前。話に出たものや明らかなものだけ。
 次の形のJSONだけを返す:
-{"title":"40文字以内","kind":"bug|feature|change|task","what":"内容","why":"理由","done":["完了の条件"],"areas":["触る場所"],"role":"役割分担の分野名（合うものがあれば）","rest":["別のIssueにするとよいもの"]}"""
+{"title":"40文字以内","kind":"bug|feature|change|task","what":"内容","why":"理由","done":["完了の条件"],"areas":["触る場所"],"role":"役割分担の分野名（合うものがあれば）","release":"公開予定の名前（話し合いで向け先が決まっている場合だけ）","rest":["別のIssueにするとよいもの"]}"""
 
 
 async def opened(bot, thread, starter, category_id, kind: str) -> None:
@@ -64,10 +64,11 @@ async def topic_issue(bot, i, category_id, thread_id):
     p = bot.need_repo(category_id)
     await i.response.defer(ephemeral=True, thinking=True)
     ws = bot.space(category_id)
-    material = (f"役割分担:\n{p['sheet']}\n\n決定事項:\n{ws.read('docs/決定事項.md')[-4000:]}\n\n"
+    names = [r["name"] for r in tracker.releases(bot.store, category_id)]
+    material = (f"役割分担:\n{p['sheet']}\n\n公開予定: {'、'.join(names) or 'なし'}\n\n決定事項:\n{ws.read('docs/決定事項.md')[-4000:]}\n\n"
                 f"話し合いの題名: {i.channel.name}\n話し合い:\n{await transcript(i.channel)}")
     data = ai.parse_json(await bot.ask(category_id, DRAFT, material))
-    draft = {"title": cut(str(data.get("title") or i.channel.name), 100), "body": body_of(data), "expo": False,
+    draft = {"title": cut(str(data.get("title") or i.channel.name), 100), "body": body_of(data), "release": data["release"] if data.get("release") in names else None,
              "kind": data["kind"] if data.get("kind") in KINDS else "task", "areas": [str(a) for a in data.get("areas") or []][:10],
              "role": str(data.get("role") or ""), "rest": [cut(str(r), 100) for r in data.get("rest") or []][:3]}
     await preview(bot, i, category_id, thread_id, draft)
@@ -96,15 +97,20 @@ async def preview(bot, i, category_id, thread_id, draft, edit=False) -> None:
         await i.response.send_modal(Modal("下書きを直す", [field("題名", draft["title"], limit=100), field("本文", draft["body"], long=True),
                                                     field("触る場所（、で区切る）", "、".join(draft["areas"]), required=False, limit=500)], done))
 
-    async def expo(i):
-        draft["expo"] = not draft["expo"]
-        await preview(bot, i, category_id, thread_id, draft, edit=True)
-
     async def cancel(i):
         await i.response.edit_message(content="登録しませんでした。", view=None)
     view.button("登録する", create, GREEN).button("直す", change)
-    view.button("展示会向け: " + ("はい" if draft["expo"] else "いいえ"), expo, BLUE if draft["expo"] else discord.ButtonStyle.secondary)
     view.button("やめる", cancel)
+    if names := [r["name"] for r in tracker.releases(bot.store, category_id)]:
+        menu = discord.ui.Select(placeholder="どの公開に向けたものですか？", row=1, options=[
+            discord.SelectOption(label="公開予定は決めない", value="-", default=not draft["release"]),
+            *(discord.SelectOption(label=f"{n[:80]}に向けて", value=n[:100], default=n == draft["release"]) for n in names[:24])])
+
+        async def chosen(i):
+            draft["release"] = next((n for n in names if n[:100] == menu.values[0]), None)
+            await preview(bot, i, category_id, thread_id, draft, edit=True)
+        menu.callback = chosen
+        view.add_item(menu)
     content = "\n\n".join(text)[:2000]
     if edit:
         await i.response.edit_message(content=content, view=view)
@@ -115,12 +121,13 @@ async def preview(bot, i, category_id, thread_id, draft, edit=False) -> None:
 async def register(bot, category_id, thread_id, draft, user):
     p = bot.need_repo(category_id)
     async with bot.locks[category_id, "issue"]:
-        labels = [{"bug": "bug", "feature": "enhancement"}.get(draft["kind"], KINDS[draft["kind"]])] + (["展示会"] if draft["expo"] else [])
+        labels = [{"bug": "bug", "feature": "enhancement"}.get(draft["kind"], KINDS[draft["kind"]])]
+        target = tracker.need_release(bot.store, category_id, draft["release"]) if draft["release"] else None
         body = f"{draft['body']}\n\n---\nDiscordの話し合いから作成: https://discord.com/channels/{bot.guild_id}/{thread_id}"
-        made = await bot.github.create_issue(p["repo"], draft["title"], body, labels, p["expo_number"] if draft["expo"] else None)
+        made = await bot.github.create_issue(p["repo"], draft["title"], body, labels, target["number"] if target else None)
         topic = bot.store.one("SELECT author_id FROM topics WHERE thread_id=?", thread_id)
         tracker.add_issue(bot.store, category_id, made, thread_id=thread_id, reporter_id=topic["author_id"] if topic else user.id,
-                          areas="\n".join(draft["areas"]), expo=int(draft["expo"]))
+                          areas="\n".join(draft["areas"]), release=draft["release"])
     row = bot.store.issue(category_id, made["number"])
     await tracker.card(bot, row, draft["role"])
     await tracker.board(bot, category_id)
