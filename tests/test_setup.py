@@ -18,7 +18,7 @@ from app.workspace import Workspace
 
 
 def cfg(guild=None):
-    return config.Config("tok", Path(tempfile.mkdtemp()), guild, "gh", "a", "b", 30, 10, 0.5, 1)
+    return config.Config("tok", Path(tempfile.mkdtemp()), guild, "gh", "", "a", "b", 30, 10, 0.5, 1)
 
 
 class SetupTest(unittest.IsolatedAsyncioTestCase):
@@ -123,6 +123,11 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
                 await gh.repo("o/missing")
             self.assertEqual(await gh.ci("o/r", "s"), "success")
             self.assertEqual((await gh.propose_files("o/r", "main", "b", {"a": "x"}, "t", "b"))["html_url"], "u")
+            self.assertTrue(await gh.start_repo("o/r", "main", {"a": "x"}, "t"))
+            with self.assertRaisesRegex(github.GitHubError, "Administration"):
+                await gh.create_repo("missing", "x", "d")
+            self.assertEqual((await gh.create_repo("o", "x", "d"))["html_url"], "u")
+            self.assertTrue(json.loads([b for m, p, b in seen if p == "/orgs/o/repos"][0])["private"])
             await gh.propose_files("o/r", "main", "b", {"m/a.fbx": b"model", "m/b.png": b"pic"}, "t", "b")
         tree = json.loads([body for m, p, body in seen if p.endswith("/git/trees")][-1])["tree"]
         self.assertIn("git-lfs.github.com/spec/v1", tree[0]["content"])

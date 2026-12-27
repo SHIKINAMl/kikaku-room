@@ -55,11 +55,10 @@ ProやMaxの料金とは別の支払いです。
 企画用のOrganizationを1つ作り、企画のリポジトリはすべてそこに置きます。個人のリポジトリに鍵が届かず、新しい企画も自動で鍵の対象に入ります。
 
 1. GitHub右上の「＋」→ New organization → **Free** で作る
-2. その中に、練習用の**非公開**リポジトリを作る。「Add a README file」にチェックを入れる（空だとつなげない）
-3. [Fine-grained tokens](https://github.com/settings/personal-access-tokens) で Generate new token を押す
-4. Resource owner は**作ったOrganization**を選ぶ（自分の名前のままにしない）
-5. Repository access は **All repositories** にする
-6. Permissions を次のようにする
+2. [Fine-grained tokens](https://github.com/settings/personal-access-tokens) で Generate new token を押す
+3. Resource owner は**作ったOrganization**を選ぶ（自分の名前のままにしない）
+4. Repository access は **All repositories** にする
+5. Permissions を次のようにする
 
 | 項目 | 権限 |
 |---|---|
@@ -67,14 +66,33 @@ ProやMaxの料金とは別の支払いです。
 | Issues | Read and write |
 | Pull requests | Read and write |
 | Actions | Read-only |
+| Administration | Read and write（リポジトリの自動作成に使う） |
 
 期限が切れると止まるので、日付をカレンダーに入れておきます。
+
+Administration は、リポジトリの削除や設定の変更もできる**強い権限**です。ボットは新しく作ることと、作ったリポジトリのmainを保護することにしか使いませんが、鍵が漏れると危険です。だから、この鍵は企画専用のOrganizationでだけ使います。自動作成が不要なら、この項目は付けないでください。
 
 メンバーは、OrganizationのPeopleから招待し、使うリポジトリに **Write** の権限を付けます。権限がないと、Issueの担当者に設定できません。GitHubを使わない人は、招待しなくて大丈夫です。
 
 無料のOrganizationでは、非公開リポジトリのmainを保護できない場合があります。そのときは「mainには直接送らず、PRを出す」をチームの約束にします。
 
-**新しい企画を始めるとき:** Organizationにリポジトリを作り（READMEつき）、Discordで `/project new` → `/project link 組織名/リポジトリ名`
+**新しい企画を始めるとき:** Discordで `/project new` を開き、`name` に企画名、`repo` にリポジトリ名（半角）を入れます。確認の画面で「作る」を押すと、Discordのカテゴリ、リポジトリ、手元用のスキル、2つの接続、mainの保護（使えるプランの場合）をまとめて行います。
+
+必要なときだけ、次も選べます。選ばなければ、#設定 で決めた初期値になります。
+
+| 項目 | 選べるもの | 最初の初期値 |
+|---|---|---|
+| `visibility` | 非公開 / 公開 | 非公開 |
+| `kind` | 決めない / Unity / Godot / Web・Node.js / Python | 決めない |
+| `lfs` | Git LFSを使わない / 使う | 使わない |
+
+- `kind` を選ぶと、不要なファイルの除外（.gitignore）と、素材を置くフォルダが決まります
+- `lfs` は、絵・音・3Dが多い場合に使います。開発する人全員が [Git LFS](https://git-lfs.com/) を入れる必要があり、無料で使える容量に上限があります
+- 公開を選ぶと、Issueは誰でも見られます。企画書や役割分担などの文書は送りません
+
+`repo` を空にすると、Discordだけで始まります。あとから「GitHubのリポジトリも作る」ボタンで作れます。
+
+**リポジトリの名前を変えるとき:** GitHubの Settings → General で変えます。ボットは10分ほどで気づいて、そのまま続けられます。手元のPCでは、#進捗 に出るコマンドで新しい名前に合わせます。公開範囲も、同じ画面の一番下（Danger Zone）で変えられます。
 
 ## 4. PCに入れて起動する
 
@@ -118,6 +136,7 @@ room check
 
 - `room config` では、2章と3章の画面で発行した鍵を、順番に貼ります。貼っても画面には何も出ません。ClaudeのAPIキーは、まだなければ何も入れずにEnterを押します
 - `room check` で ❌ が出たら、書かれているとおりに直して、もう一度実行します
+- 最後に、企画のリポジトリを作る**Organizationの名前**を聞かれます。3章で作った名前を入れます
 - 表示された**招待URL**を開き、作ったサーバーを選ぶ
 
 ```bash
@@ -130,9 +149,9 @@ room start
 
 Discordで、上から順に試します。
 
-- [ ] `/project new 練習` → #役割分担 ができる
+- [ ] `/project new`（name: 練習、repo: practice）→「作る」→ #役割分担 と、GitHubのリポジトリができる
 - [ ] 「自己申告」→「まとめ役を決める」→「確定」→ #バグ報告 などが増える
-- [ ] #企画 で `/project link 組織名/リポジトリ名`
+- [ ] （自分で作ったリポジトリを使う場合だけ）#企画 で `/project link 組織名/リポジトリ名`
 - [ ] `/github 自分のGitHubの名前`
 - [ ] #バグ報告 に1件書く →「Issueにする」→（APIキーがなければ「直す」で内容を書く）→「登録する」→「自分がやる」
 - [ ] GitHubでそのIssueのPRを作ってマージする → 数分後、元のスレッドに結果が届く →「直った」

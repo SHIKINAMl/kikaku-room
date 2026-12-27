@@ -11,7 +11,7 @@ Discordで話す → Issueになる → 手元で開発 → 結果が元の話�
 
 **1. 最初に役割を決める**
 
-`/project new` で企画を作ると、#役割分担 から始まります。自己申告を集め、Claudeのたたき台をもとに話し合って決めます。確定すると、開発用のチャンネルが開きます。
+`/project new` で企画を作ると、#役割分担 から始まります。GitHubのリポジトリも一緒に作れます（`.env` の `GITHUB_ORG` にOrganizationの名前を書いた場合）。公開範囲、種類（Unityなど）、Git LFSを選べ、選ばないときの初期値は #設定 で決められます。あとからGitHubで名前や公開範囲を変えても、そのまま使えます。自己申告を集め、Claudeのたたき台をもとに話し合って決めます。確定すると、開発用のチャンネルが開きます。
 
 | チャンネル | 使い方 |
 |---|---|
@@ -144,10 +144,11 @@ room start
    2. Resource owner と Repository access を選ぶ。1つの鍵で使えるのは、同じ持ち主のリポジトリだけ
       - **おすすめ:** 企画専用のOrganizationを作って持ち主に選び、**All repositories** にする。新しいリポジトリも自動で対象に入る
       - 個人アカウントに置く場合は **Only select repositories** で、使うものだけを選ぶ
-   3. Permissions は次の5つにする
+   3. Permissions は次のようにする
       - Contents、Issues、Pull requests: **Read and write**
       - Actions: **Read-only**（テスト結果の表示用）
       - Metadata: Read-only（自動で付く）
+      - Administration: **Read and write**（`/project new` でリポジトリも作る場合だけ。削除もできる強い権限なので、企画専用のOrganizationの鍵にだけ付ける）
    4. 期限が切れると止まるので、日付を控えておく
 
 ## 導入
@@ -223,6 +224,7 @@ Windowsでは PowerShell で実行してください。`data.tgz` には会話�
 - ボットはコードを実行しません。Claudeが編集できるのは、企画書などの文書だけです。
 - 会話と添付ファイルはClaudeのAPIに送られます。メンバーに伝えておいてください。
 - 公開リポジトリとつなぐと、登録したIssueは誰でも見られます。文書を送るかどうかは、つなぐときに選べます。
+- ボットがリポジトリを作るのは、管理者が確認の画面で「作る」を押したときだけです。消す機能はありません。
 - GitHubの鍵は、企画用のOrganizationか、使うリポジトリだけに限ってください。
 - 追加した共通スキルからは、許可を省ける項目（`allowed-tools`、`hooks` など）を自動で取り除きます。
 

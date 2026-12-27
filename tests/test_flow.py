@@ -138,6 +138,62 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         for text in ("**まとめ役:** 太郎", "募集中", "3日で代理", "仮の分担"):
             self.assertIn(text, doc)
 
+    async def test_new_project_with_repo(self):
+        """カテゴリとリポジトリをまとめて作り、つなぐ。"""
+        self.assertIn("GITHUB_ORG", (await self.cmd("project new", self.boss, None, "魔法陣", "magic")).said)
+        self.bot.cfg = dataclasses.replace(self.bot.cfg, github_org="team")
+        self.gh.items.clear()
+        self.assertIn("管理者だけ", (await self.cmd("project new", self.taro, None, "魔法陣", "magic")).said)
+        self.assertIn("半角", (await self.cmd("project new", self.boss, None, "魔法陣", "魔法陣")).said)
+        self.assertEqual((self.store.projects(), self.gh.made), ([], []))
+        i = await self.cmd("project new", self.boss, None, "魔法陣", "Magic Circle")
+        self.assertIn("team/magic-circle", i.said)
+        self.assertEqual(self.gh.made, [])
+        done = await i.click("作る")
+        self.assertIn("つなぎました", done.said)
+        self.assertIn("必ずPRで", done.said)
+        self.c = self.store.projects()[0]["category_id"]
+        self.assertEqual((self.gh.made, self.p()["repo"], self.p()["push_docs"], len(self.gh.files)), (["team/magic-circle"], "team/magic-circle", 1, 5))
+        self.assertIn("もうあります", (await self.cmd("project new", self.boss, None, "別", "magic-circle")).said)
+        # リポジトリ名なしで作り、あとからボタンで作る
+        i = await self.cmd("project new", self.boss, None, "あとで")
+        self.c = max(p["category_id"] for p in self.store.projects())
+        self.assertIsNone(self.p()["repo"])
+        self.assertIn("管理者だけ", (await self.press("repo_new", self.taro)).said)
+        shown = await (await self.press("repo_new", self.boss)).fill("later")
+        self.assertIn("**非公開**", shown.said)
+        self.assertIn("つなぎました", (await shown.click("作る")).said)
+        self.assertEqual(self.p()["repo"], "team/later")
+        self.assertIn("もう `team/later`", (await (await (await self.press("repo_new", self.boss)).fill("again")).click("作る")).said)
+        # 公開範囲や種類を選ぶ。選ばない項目は #設定 の初期値になる
+        self.bot.settings.set(0, "repo_kind", "unity")
+        self.assertIn("`repo` に", (await self.cmd("project new", self.boss, None, "x", visibility="public")).said)
+        i = await self.cmd("project new", self.boss, None, "公開版", "open-game", visibility="public", lfs="on")
+        self.assertIn("誰でも見られます", i.said)
+        self.assertIn("Unity", i.said)
+        self.assertIn("公開のリポジトリを作り", (await i.click("作る")).said)
+        self.c = max(p["category_id"] for p in self.store.projects())
+        self.assertEqual((self.p()["public"], self.p()["push_docs"], self.gh.gitignore), (1, 0, "Unity"))
+        self.assertIn("*.fbx filter=lfs", self.gh.files[".gitattributes"])
+        self.assertEqual(self.bot.settings.get(self.c, "asset_root"), "Assets/Art")
+        # 作れなかったときは、カテゴリは残り、理由が出る
+        from app.github import GitHubError
+        self.gh.repo_error = GitHubError(422, "権限が足りません")
+        done = await (await self.cmd("project new", self.boss, None, "失敗", "bad")).click("作る")
+        self.assertIn("リポジトリは作れませんでした", done.said)
+        self.assertIn("権限が足りません", done.said)
+        self.assertEqual(len(self.store.projects()), 4)
+
+    async def test_repo_renamed_or_published(self):
+        """GitHubの画面で名前や公開範囲を変えても、続けて使える。"""
+        await self.start()
+        self.gh.renamed, self.gh.private = "o/new-name", False
+        for _ in range(2):
+            await self.go_poll()
+        self.assertEqual((self.p()["repo"], self.p()["public"], self.p()["push_docs"]), ("o/new-name", 1, 0))
+        text = self.ch("progress_ch").text()
+        self.assertEqual((text.count("名前が `o/r` から"), text.count("公開されました")), (1, 1))
+
     async def test_channels_without_forum(self):
         self.g.forum = False
         await self.start(link=False)

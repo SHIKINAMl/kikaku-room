@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import re
 from datetime import datetime
 from fnmatch import fnmatch
@@ -9,6 +10,7 @@ from urllib.parse import quote
 
 import aiohttp
 
+log = logging.getLogger(__name__)
 API = "https://api.github.com"
 WEB = "https://github.com"
 
@@ -100,6 +102,32 @@ class GitHub:
 
     async def commits(self, repo, since: str):
         return await self.pages(f"/repos/{repo}/commits", {"since": since}, 1)
+
+    async def create_repo(self, org, name, description, private=True, gitignore=None):
+        """Organizationにリポジトリを作る。消したり、既存のものの設定を変えたりはしない。"""
+        try:
+            return await self.request("POST", f"/orgs/{org}/repos", body={
+                "name": name, "description": description, "private": private, "auto_init": True, "delete_branch_on_merge": True,
+                **({"gitignore_template": gitignore} if gitignore else {})})
+        except GitHubError as e:
+            if e.status in (403, 404):
+                raise GitHubError(422, f"{org} にリポジトリを作れません。鍵の「Administration」が Read and write か、Resource owner が {org} かを確認してください。") from None
+            raise
+
+    async def start_repo(self, repo, base, files, title) -> bool:
+        """作ったばかりのリポジトリに最初のファイルを入れ、mainを保護する。保護できたら True。"""
+        await self.request("PATCH", f"/repos/{repo}/git/refs/heads/{quote(base)}", body={"sha": await self._commit(repo, base, files, title)})
+        try:
+            await self.request("POST", f"/repos/{repo}/rulesets", body={
+                "name": "mainはPRで変更する", "target": "branch", "enforcement": "active",
+                "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "pull_request", "parameters": {
+                    "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": False, "require_code_owner_review": False,
+                    "require_last_push_approval": False, "required_review_thread_resolution": False}}]})
+            return True
+        except GitHubError as e:
+            log.info("mainを保護できませんでした（無料プランの非公開リポジトリでは使えません）: %s", e)
+            return False
 
     # Issue
     async def issues(self, repo, since: str | None):
@@ -200,8 +228,8 @@ class GitHub:
             raise GitHubError(0) from None
         return f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(data)}\n"
 
-    async def propose_files(self, repo, base, branch, files: dict[str, str | bytes], title, body):
-        """ファイルを追加するPRを作る（mainには直接書き込まない）。"""
+    async def _commit(self, repo, base, files: dict[str, str | bytes], title) -> str:
+        """ファイルを追加したコミットを作る。まだどのブランチにも入らない。"""
         root = f"/repos/{repo}/git"
         head = (await self.request("GET", f"{root}/ref/heads/{quote(base)}"))["object"]["sha"]
         tree = (await self.request("GET", f"{root}/commits/{head}"))["tree"]["sha"]
@@ -218,12 +246,17 @@ class GitHub:
                 entries.append({**entry, "content": content})
         new = await self.request("POST", f"{root}/trees", body={"base_tree": tree, "tree": entries})
         commit = await self.request("POST", f"{root}/commits", body={"message": title, "tree": new["sha"], "parents": [head]})
+        return commit["sha"]
+
+    async def propose_files(self, repo, base, branch, files, title, body):
+        """ファイルを追加するPRを作る（mainには直接書き込まない）。"""
+        root, sha = f"/repos/{repo}/git", await self._commit(repo, base, files, title)
         try:
-            await self.request("POST", f"{root}/refs", body={"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+            await self.request("POST", f"{root}/refs", body={"ref": f"refs/heads/{branch}", "sha": sha})
         except GitHubError as e:
             if e.status != 422:
                 raise
-            await self.request("PATCH", f"{root}/refs/heads/{branch}", body={"sha": commit["sha"], "force": True})
+            await self.request("PATCH", f"{root}/refs/heads/{branch}", body={"sha": sha, "force": True})
         owner = repo.split("/")[0]
         opened = await self.request("GET", f"/repos/{repo}/pulls", params={"state": "open", "head": f"{owner}:{branch}"})
         if opened:

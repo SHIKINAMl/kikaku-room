@@ -41,6 +41,9 @@ async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
     if cfg.github_token:
         status, me = await get(session, "https://api.github.com/user", {"Authorization": f"Bearer {cfg.github_token}", "User-Agent": "kikaku-room"})
         results.append((status == 200, f"GitHubの鍵: {me['login']}" if status == 200 else f"GitHubの鍵が使えません（{status}）。GITHUB_TOKEN を確認してください。"))
+        if status == 200 and cfg.github_org:
+            status, _ = await get(session, f"https://api.github.com/orgs/{cfg.github_org}", {"Authorization": f"Bearer {cfg.github_token}", "User-Agent": "kikaku-room"})
+            results.append((status == 200, f"リポジトリを作る場所: {cfg.github_org}" if status == 200 else f"Organization「{cfg.github_org}」が見つかりません。GITHUB_ORG を確認してください。"))
     else:
         results.append((True, "GitHubの鍵: なし（企画と役割分担だけ使えます）"))
     if not api_key:

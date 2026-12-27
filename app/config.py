@@ -18,6 +18,7 @@ class Config:
     data_dir: Path
     guild_id: int | None = None      # 空なら、参加しているサーバーを自動で使う
     github_token: str = ""           # 空なら、GitHub連携なしで動く
+    github_org: str = ""             # 書いてあれば、このOrganizationにだけリポジトリを作れる
     model_light: str = "claude-haiku-5-5"
     model_deep: str = "claude-sonnet-5-6"
     total_limit: float = 30.0        # 全企画を合わせた月の上限（ドル）
@@ -33,6 +34,7 @@ def load() -> Config:
     config = Config(
         discord_token=os.environ["DISCORD_TOKEN"].strip(),
         github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
+        github_org=os.environ.get("GITHUB_ORG", "").strip().strip("/").removeprefix("https://github.com/"),
         guild_id=_number("GUILD_ID", None, int),
         data_dir=Path(os.environ.get("DATA_DIR", "/data")),
         model_light=os.environ.get("MODEL_LIGHT") or Config.model_light,

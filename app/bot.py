@@ -14,10 +14,10 @@ from . import config as config_module
 from .agent import Setup, Turn
 from .common import Common
 from .github import GitHub, GitHubError
-from .settings import COMMON, Settings
+from .settings import COMMON, KINDS, LFS, VISIBILITY, Settings
 from .store import Store
 from .text import cut
-from .ui import BLUE, GREEN, QUIET, Act, DiscordUI, Refuse, SafeView, buttons, explain_error, on, say
+from .ui import BLUE, GREEN, QUIET, Act, DiscordUI, Modal, Refuse, SafeView, buttons, explain_error, field, on, say
 from .workspace import DOCS_BRANCH, GitError, Workspace
 
 log = logging.getLogger("kikaku-room")
@@ -206,6 +206,15 @@ class Bot(discord.Client):
                     log.exception("#資料 の更新に失敗")
         await self.push_docs(category_id)
 
+    async def connect_repo(self, category_id, data: dict, push: bool) -> None:
+        """企画とリポジトリをひも付け、今の状況を取り込む。"""
+        for table in ("issues", "prs", "branches", "commits", "notices", "releases"):
+            self.store.run(f"DELETE FROM {table} WHERE category_id=?", category_id)
+        self.store.set_project(category_id, repo=data["full_name"], base=data["default_branch"], public=int(not data["private"]), push_docs=int(push),
+                               polled_at=None, board_msg=None, board_hash=None)
+        await self.push_docs(category_id)
+        await self.visit(category_id, 0)
+
     async def push_docs(self, category_id):
         p = self.store.project(category_id)
         if not p["repo"] or not p["push_docs"] or not self.cfg.github_token:
@@ -369,13 +378,115 @@ async def deeper(bot, i, category_id, _):
     bot.spawn(bot.chat(category_id, i.channel, deep=True))
 
 
+LFS_TYPES = ("png jpg jpeg gif webp tga psd wav mp3 ogg flac aif aiff m4a fbx obj glb bin blend stl vrm dae mp4 mov zip ttf otf").split()
+
+
+def repo_plan(bot, visibility=None, kind=None, lfs=None) -> dict:
+    """選ばれなかった項目は、#設定 の初期値を使う。"""
+    s = bot.settings
+    return {"visibility": visibility or s.get(COMMON, "repo_visibility"), "kind": kind or s.get(COMMON, "repo_kind"), "lfs": lfs or s.get(COMMON, "repo_lfs")}
+
+
+def plan_text(plan: dict) -> str:
+    text = f"公開範囲: **{VISIBILITY[plan['visibility']]}** / 種類: {KINDS[plan['kind']][0]} / Git LFS: {LFS[plan['lfs']]}"
+    if plan["visibility"] == "public":
+        text += "\n🌐 登録したIssueは誰でも見られます。企画書や役割分担などの文書は、GitHubには送りません。"
+    return text
+
+
+def repo_files() -> dict[str, str]:
+    """企画のリポジトリに入れる、手元用のスキルとPRのひな形。"""
+    files = {f".claude/skills/{f.parent.name}/SKILL.md": f.read_text(encoding="utf-8") for f in sorted(FILES.glob("*/SKILL.md"))}
+    return {**files, ".github/pull_request_template.md": (FILES / "pull_request_template.md").read_text(encoding="utf-8")}
+
+
+def repo_name(text: str) -> str:
+    name = text.strip().lower().replace(" ", "-")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,79}", name) or name.endswith(".git"):
+        raise Refuse("リポジトリの名前は、半角の英数字と - _ . で書いてください（例: magic-circle）。")
+    return name
+
+
+async def check_repo(bot, user, text: str) -> str:
+    """リポジトリを作ってよいか、先に確かめる。"""
+    if not bot.is_admin(user):
+        raise Refuse("リポジトリを作れるのは管理者だけです。")
+    if not bot.cfg.github_token or not bot.cfg.github_org:
+        raise Refuse(".env の GITHUB_TOKEN か GITHUB_ORG が空です。`room config` で設定してください。")
+    name = repo_name(text)
+    try:
+        await bot.github.repo(f"{bot.cfg.github_org}/{name}")
+    except GitHubError as e:
+        if e.status == 404:
+            return name
+        raise
+    raise Refuse(f"`{bot.cfg.github_org}/{name}` はもうあります。使う場合は、企画の中で `/project link {bot.cfg.github_org}/{name}` を実行してください。")
+
+
+async def make_repo(bot, category_id, name: str, plan: dict) -> str:
+    """リポジトリを作り、スキルを入れて、企画とつなぐ。結果の文を返す。"""
+    async with bot.locks[category_id, "repo"]:
+        p = bot._open(category_id)
+        if p["repo"]:
+            raise Refuse(f"この企画は、もう `{p['repo']}` とつながっています。")
+        private, (_, gitignore, folder) = plan["visibility"] != "public", KINDS[plan["kind"]]
+        data = await bot.github.create_repo(bot.cfg.github_org, name, f"{p['name']}（企画ルームで作成）", private, gitignore)
+        files = repo_files()
+        if plan["lfs"] == "on":
+            files[".gitattributes"] = "".join(f"*.{x} filter=lfs diff=lfs merge=lfs -text\n" for x in LFS_TYPES)
+        if folder:
+            bot.settings.set(category_id, "asset_root", folder)
+        note = ""
+        try:
+            if not await bot.github.start_repo(data["full_name"], data["default_branch"], files, "企画ルーム用のスキルと初期設定を追加"):
+                note = "\nmainの保護は、今のGitHubのプランでは設定できませんでした。変更は必ずPRで行うのを約束にしてください。"
+        except GitHubError as e:
+            log.warning("最初のファイルを入れられませんでした: %s", e)
+            note = "\n手元用のスキルは入れられませんでした。`/project link` をもう一度実行すると、入れるボタンが出ます。"
+        await bot.connect_repo(category_id, data, push=private)
+    return f"📦 {'非公開' if private else '公開'}のリポジトリを作り、つなぎました → <{data['html_url']}>{note}\n開発するメンバーには、GitHubでこのリポジトリの **Write** の権限を付けてください。"
+
+
+@on("repo_new")
+async def repo_new(bot, i, category_id, _):
+    plan = repo_plan(bot)
+
+    async def done(i, v):
+        await i.response.defer(ephemeral=True, thinking=True)
+        name = await check_repo(bot, i.user, v[0])
+
+        async def go(i):
+            await i.response.edit_message(content="作っています…（1分ほどかかることがあります）", view=None)
+            await say(i, await make_repo(bot, category_id, name, plan))
+        # 選択肢は、押したときの初期値から変えられる
+        view = SafeView()
+        for key, label, choices in (("visibility", "公開範囲", VISIBILITY), ("kind", "種類", {k: x[0] for k, x in KINDS.items()}), ("lfs", "Git LFS", LFS)):
+            menu = discord.ui.Select(options=[discord.SelectOption(label=f"{label}: {t}", value=k, default=k == plan[key]) for k, t in choices.items()])
+
+            async def chosen(i, key=key, menu=menu):
+                plan[key] = menu.values[0]
+                for o in menu.options:
+                    o.default = o.value == plan[key]
+                await i.response.edit_message(content=ask(), view=view)
+            menu.callback = chosen
+            view.add_item(menu)
+        view.button("作る", go, GREEN)
+
+        def ask():
+            return f"**{bot.cfg.github_org}/{name}** を作ります。\n{plan_text(plan)}"
+        await say(i, ask(), view=view)
+    if not bot.is_admin(i.user):
+        raise Refuse("リポジトリを作れるのは管理者だけです。")
+    await i.response.send_modal(Modal("リポジトリを作る", [
+        field(f"名前（{bot.cfg.github_org}/ のあと）", limit=80, hint="例: magic-circle")], done))
+
+
 @on("skills_pr")
 async def skills_pr(bot, i, category_id, _):
     bot.need_lead(i.user, category_id)
     p = bot.need_repo(category_id)
     await i.response.defer(ephemeral=True, thinking=True)
-    files = {f".claude/skills/{f.parent.name}/SKILL.md": f.read_text(encoding="utf-8") for f in sorted(FILES.glob("*/SKILL.md"))}
-    files[".github/pull_request_template.md"] = (FILES / "pull_request_template.md").read_text(encoding="utf-8")
+    files = repo_files()
     pr = await bot.github.propose_files(p["repo"], p["base"], f"{DOCS_BRANCH}-setup", files, "企画ルーム用のスキルとPRのひな形を追加",
                                         "マージして `git pull` すると、Claude Codeで次が使えます。\n\n- `/start-task 番号`: 作業を始める\n- `/share-progress`: 途中を共有する\n"
                                         "- `/finish-task`: 仕上げてPRを出す\n- `/catch-up`: いない間の変化を知る\n\n同じ名前のファイルがある場合は、内容を確かめてからマージしてください。")
@@ -396,10 +507,43 @@ def register(bot: Bot):
         (need or bot.need_member)(i.user, p["category_id"])
         return p["category_id"]
 
+    def pick(choices: dict):
+        return [app_commands.Choice(name=v, value=k) for k, v in choices.items()]
+
     @group.command(name="new", description="新しい企画を作り、役割分担から始める")
-    @app_commands.describe(name="企画の名前")
-    async def new(i: discord.Interaction, name: app_commands.Range[str, 1, 50]):
+    @app_commands.describe(name="企画の名前", repo="GitHubのリポジトリも作る場合の名前（半角。例: magic-circle）",
+                           visibility="公開範囲（選ばなければ #設定 の初期値）", kind="作るものの種類（選ばなければ #設定 の初期値）",
+                           lfs="絵・音・3Dの保管にGit LFSを使うか（選ばなければ #設定 の初期値）")
+    @app_commands.choices(visibility=pick(VISIBILITY), kind=pick({k: x[0] for k, x in KINDS.items()}), lfs=pick(LFS))
+    async def new(i: discord.Interaction, name: app_commands.Range[str, 1, 50], repo: app_commands.Range[str, 1, 80] | None = None,
+                  visibility: str | None = None, kind: str | None = None, lfs: str | None = None):
         await i.response.defer(ephemeral=True)
+        if not repo and (visibility or kind or lfs):
+            raise Refuse("公開範囲や種類を選ぶときは、`repo` にリポジトリの名前も入れてください。")
+        if not repo:
+            category_id = await create_project(i, name)
+            return await done_new(i, category_id, bool(bot.cfg.github_org) and bot.is_admin(i.user))
+        plan = repo_plan(bot, visibility, kind, lfs)
+        repo = await check_repo(bot, i.user, repo)   # カテゴリを作る前に、名前と権限を確かめる
+
+        async def go(i):
+            await i.response.edit_message(content="作っています…（1分ほどかかることがあります）", view=None)
+            category_id = await create_project(i, name)
+            try:
+                text = await make_repo(bot, category_id, repo, plan)
+            except GitHubError as e:
+                await say(i, f"⚠️ Discordのカテゴリは作りましたが、リポジトリは作れませんでした。{e}")
+                return await done_new(i, category_id, True)
+            await say(i, text)
+            await done_new(i, category_id, False)
+        await say(i, f"次の2つを作ります。\n- Discordのカテゴリ: **{name}**\n- GitHubのリポジトリ: **{bot.cfg.github_org}/{repo}**\n{plan_text(plan)}",
+                  view=SafeView().button("作る", go, GREEN))
+
+    async def done_new(i, category_id, offer: bool):
+        view = {"view": buttons(Act("repo_new", category_id, label="GitHubのリポジトリも作る", style=BLUE))} if offer else {}
+        await say(i, f"作成しました → <#{store.project(category_id)['roles_ch']}>", **view)
+
+    async def create_project(i, name: str) -> int:
         guild, made = i.guild, []
         try:
             for label in ("見るだけ", "メンバー", "まとめ役"):
@@ -433,7 +577,7 @@ def register(bot: Bot):
         await bot.get_channel(ids["plan_ch"]).send(
             f"**{name}** を始めます。{bot.user.mention} と呼びかけると、Claudeが会話を読んで参加します。\n"
             f"決まったことは `/decide`、メンバーの追加は `/invite` です。まず <#{ids['roles_ch']}> で役割を決めましょう。")
-        await say(i, f"作成しました → <#{ids['roles_ch']}>")
+        return category.id
 
     @group.command(name="link", description="この企画をGitHubのリポジトリとつなぐ（管理者用）")
     @app_commands.describe(repo="例: your-name/your-game")
@@ -456,12 +600,7 @@ def register(bot: Bot):
 
         async def finish(i, push):
             await i.response.defer(ephemeral=True, thinking=True)
-            for table in ("issues", "prs", "branches", "commits", "notices", "releases"):
-                store.run(f"DELETE FROM {table} WHERE category_id=?", category_id)
-            store.set_project(category_id, repo=data["full_name"], base=data["default_branch"], public=int(not data["private"]), push_docs=int(push),
-                              polled_at=None, board_msg=None, board_hash=None)
-            await bot.push_docs(category_id)
-            await bot.visit(category_id, 0)
+            await bot.connect_repo(category_id, data, push)
             tip = "" if safe else f"\n⚠️ `{data['default_branch']}` が保護されていません。GitHubの Settings → Rules で、PRなしの変更を禁止するのがおすすめです。"
             await i.followup.send(f"つなぎました → <{data['html_url']}>{tip}\n次に、手元用のスキルをリポジトリに入れます。",
                                   view=buttons(Act("skills_pr", category_id, label="スキルを入れるPRを作る", style=BLUE)), ephemeral=True)

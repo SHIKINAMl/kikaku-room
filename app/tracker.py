@@ -523,10 +523,26 @@ async def digest(bot, category_id) -> None:
     await feed(bot, category_id, cut("🌙 **今日のコミット**\n" + "\n".join(lines), 1900))
 
 
+async def follow_rename(bot, category_id) -> None:
+    """GitHubの画面で名前や公開範囲が変わったら、合わせる。"""
+    p = bot.store.project(category_id)
+    data = await bot.github.repo(p["repo"])
+    if data["full_name"] != p["repo"]:
+        bot.store.set_project(category_id, repo=data["full_name"], board_hash=None)
+        await feed(bot, category_id, f"✏️ リポジトリの名前が `{p['repo']}` から `{data['full_name']}` に変わりました。続けて使えます。\n"
+                   f"手元では `git remote set-url origin https://github.com/{data['full_name']}.git` で新しい名前に合わせてください。")
+    if p["public"] != int(not data["private"]):
+        bot.store.set_project(category_id, public=int(not data["private"]), **({} if data["private"] else {"push_docs": 0}))
+        await feed(bot, category_id, "🔒 リポジトリが非公開になりました。" if data["private"] else
+                   "🌐 **リポジトリが公開されました。** これからのIssueは誰でも見られます。文書を新しく送るのは止めましたが、"
+                   f"`{DOCS_BRANCH}` ブランチに送ってある企画書や役割分担は残っています。見せたくなければ、GitHubで消してください。")
+
+
 async def round_trip(bot, category_id, count: int) -> None:
     """1回分の見回り。重い確認は間を空ける。"""
     await poll(bot, category_id)
     if count % 5 == 0:
+        await follow_rename(bot, category_id)
         await poll_branches(bot, category_id)
         await poll_releases(bot, category_id)
         try:

@@ -216,7 +216,7 @@ class FakeGitHub:
 
     def __init__(self):
         self.items, self.prs, self.notes, self.tree, self.files = {}, {}, [], {}, None
-        self.goals = {}
+        self.goals, self.made, self.repo_error, self.renamed = {}, [], None, None
         self.private, self.count, self.ci_result = True, itertools.count(1), "success"
 
     def new_issue(self, title, body="", labels=(), milestone=None):
@@ -241,8 +241,21 @@ class FakeGitHub:
                              "commit": {"sha": f"c{next(self.count)}", "author": {"login": author},
                                         "commit": {"message": f"{branch} の作業", "author": {"name": author}, "committer": {"date": stamp(at)}}}}
 
+    async def create_repo(self, org, name, description, private=True, gitignore=None):
+        if self.repo_error:
+            raise self.repo_error
+        self.made.append(f"{org}/{name}")
+        self.private, self.gitignore = private, gitignore
+        return {"full_name": f"{org}/{name}", "default_branch": "main", "private": private, "html_url": f"https://github.com/{org}/{name}"}
+
+    async def start_repo(self, repo, base, files, title):
+        self.files = files
+        return False
+
     async def repo(self, repo):
-        return {"full_name": repo, "default_branch": "main", "private": self.private, "html_url": "https://github.com/" + repo}
+        if repo.startswith("team/") and repo not in self.made:
+            raise GitHubError(404)
+        return {"full_name": self.renamed or repo, "default_branch": "main", "private": self.private, "html_url": "https://github.com/" + repo}
     async def branch(self, repo, name): return {"protected": False}
     async def issues(self, repo, since): return json.loads(json.dumps(list(self.items.values())))
     async def issue(self, repo, n): return self.items[n]

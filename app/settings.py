@@ -6,6 +6,12 @@ COMMON = 0  # 共通の設定を表す番号（企画はカテゴリIDを使う�
 MODELS = {"claude-haiku-5-5": "Haiku 5.5（とても安い）", "claude-sonnet-5-6": "Sonnet 5.6（標準）",
           "claude-opus-5-6": "Opus 5.6（高性能・高め）", "claude-fable-5-2": "Fable 5.2（最上位・とても高い）"}
 
+# リポジトリの最初の形。(表示, GitHubの.gitignoreのひな形, 素材を置くフォルダ)
+KINDS = {"none": ("決めない", None, None), "unity": ("Unity", "Unity", "Assets/Art"), "godot": ("Godot", "Godot", "assets"),
+         "web": ("Web・Node.js", "Node", "public/assets"), "python": ("Python", "Python", "assets")}
+VISIBILITY = {"private": "非公開", "public": "公開（誰でも見られる）"}
+LFS = {"off": "使わない", "on": "使う（大きな素材が多い場合）"}
+
 
 @dataclass(frozen=True)
 class Spec:
@@ -27,6 +33,12 @@ SPECS = {
     "digest_hour": Spec("1日のまとめの時刻", "コミットのまとめを出す時刻（日本時間、0〜23時）", number=(0, 23), default="21"),
     "release_view": Spec("公開予定の見せ方", "#進捗 の一覧に、公開予定をどこまで出すか", default="all",
                          choices={"all": "まとめて", "next": "最も近いものだけ"}),
+    "repo_visibility": Spec("新しいリポジトリの公開範囲", "/project new で選ばなかったときの初期値", default="private", choices=VISIBILITY,
+                            admin=True, common_only=True),
+    "repo_kind": Spec("新しいリポジトリの種類", "不要なファイルの除外と、素材のフォルダが決まる", default="none",
+                      choices={k: v[0] for k, v in KINDS.items()}, admin=True, common_only=True),
+    "repo_lfs": Spec("新しいリポジトリのGit LFS", "絵・音・3Dを専用の保管場所に置く。全員の手元にGit LFSが必要", default="off", choices=LFS,
+                     admin=True, common_only=True),
     "asset_root": Spec("素材を置くフォルダ", "リポジトリの中の場所。例: Assets/Art", default="assets"),
     "wait_minutes": Spec("返事を待つ時間（分）", "Claudeの質問に返事がないとき、締め切るまでの時間", number=(1, 1440)),
     "join": Spec("メンバーになる方法", "共通のチャンネルが見える「メンバー」のロールの付け方", default="approve", common_only=True,
