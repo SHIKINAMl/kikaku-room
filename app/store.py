@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS issues(
   category_id INTEGER, number INTEGER, title TEXT, url TEXT, state TEXT DEFAULT 'open', status TEXT DEFAULT '募集中',
   thread_id INTEGER, reporter_id INTEGER, assignee_id INTEGER, assignee_login TEXT, checker_id INTEGER,
   areas TEXT DEFAULT '', release TEXT, active_at INTEGER, nudged_at INTEGER, PRIMARY KEY(category_id, number));
+CREATE TABLE IF NOT EXISTS bugs(category_id INTEGER, number INTEGER, PRIMARY KEY(category_id, number));
 CREATE TABLE IF NOT EXISTS releases(
   category_id INTEGER, name TEXT, day TEXT, number INTEGER, done INTEGER DEFAULT 0, PRIMARY KEY(category_id, name));
 CREATE TABLE IF NOT EXISTS prs(

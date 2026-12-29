@@ -27,6 +27,7 @@ class Spec:
 SPECS = {
     "model_light": Spec("ふだんのモデル", "相談、要約、Issueの下書き、進み具合のまとめ", choices=MODELS),
     "model_deep": Spec("じっくり考えるモデル", "「もっと深く考える」とPRの説明", choices=MODELS),
+    "model_plan": Spec("企画を読み込むモデル", "引き継いだ文書を読んで、企画書や決定事項にまとめるとき", choices=MODELS, default="claude-opus-5-6"),
     "web": Spec("Web検索", "相談のときに、ClaudeがWebを調べてよいか", default="on", choices={"on": "使う", "off": "使わない"}),
     "wip": Spec("同時に担当できる件数", "1人が同時に持てるIssueの数", number=(1, 20), default="2"),
     "stale_days": Spec("動きがないとみなす日数", "担当者に「続けますか？」と聞くまでの日数", number=(1, 60), default="3"),
