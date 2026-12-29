@@ -241,11 +241,11 @@ def register(bot) -> None:
             return await refuse(i)
         await i.response.defer(ephemeral=True)
         await server.prepare(bot, i.guild, i.user, again=True)
-        for p in bot.store.projects():   # あとから増えたチャンネルも足す
-            if p["confirmed"] and not p["archived"]:
-                await bot.open_channels(i.guild, p["category_id"])
+        bad = await bot.freshen(i.guild, create=True)   # あとから増えたチャンネルとボタンも足す
+        from .bot import VERSION
         ids = {k: bot.store.meta(k) for k in ("settings_ch", "welcome_ch", "admin_role", "member_role")}
-        await i.followup.send(f"共通のチャンネルとロールを確かめ、足りないものを作りました → <#{ids['welcome_ch']}>、<#{ids['settings_ch']}>\n"
+        await i.followup.send(f"共通のチャンネルとロール、{sum(not p['archived'] for p in bot.store.projects())}つの企画のボタンを新しくしました（版: {VERSION}） → <#{ids['welcome_ch']}>、<#{ids['settings_ch']}>\n"
+                              + ("⚠️ うまくいかなかった場所:\n" + "\n".join(f"- {x}" for x in bad)[:900] + "\n" if bad else "") +
                               f"管理者を増やすときは、サーバーの設定で <@&{ids['admin_role']}> のロールを付けてください。", ephemeral=True, allowed_mentions=QUIET)
 
     async def scope_of(i):

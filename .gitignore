@@ -5,3 +5,4 @@
 backups/
 __pycache__/
 node_modules/
+app/VERSION

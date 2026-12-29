@@ -438,6 +438,19 @@ class RoomsTest(Base):
         await self.bot.patrol_once()
         self.assertIsNone(self.store.one("SELECT 1 FROM topics"))
 
+    async def test_setup_reports_what_failed(self):
+        await self.start()
+        box = self.ch("progress_ch")
+        old = box.get_partial_message(self.store.one("SELECT panel_msg FROM places WHERE key='progress'")["panel_msg"])
+        self.assertIn("1つの企画", (await self.cmd("setup", self.boss, None)).said)
+        self.assertIn("版:", (await self.cmd("setup", self.boss, None)).said)
+        with patch.object(self.place("meet"), "get_partial_message", side_effect=discord.HTTPException(MagicMock(status=500), "x")), self.assertLogs("kikaku-room", "ERROR"):
+            self.assertIn("うまくいかなかった場所", (await self.cmd("setup", self.boss, None)).said)
+        # 起動しただけでも、古いボタンが新しくなる
+        old.kw["view"] = None
+        self.assertEqual(await self.bot.freshen(self.g), [])
+        self.assertIsNotNone(old.kw["view"])
+
     async def test_take_over_without_repo(self):
         i = await (await self.hit("take_new", self.boss)).fill("紙のゲーム", "")
         await i.click("引き継ぐ")

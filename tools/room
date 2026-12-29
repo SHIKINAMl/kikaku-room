@@ -96,13 +96,19 @@ cmd_check() {
   compose run --rm bot python -m app.check
 }
 
+# 今の版の名前を残す。Discordの /setup と room status に出る
+version() { git log -1 --format='%h（%cd）' --date=format:'%m/%d %H:%M' 2>/dev/null || echo 不明; }
+
 cmd_start() {
   [ -f .env ] || die "先に「room config」で鍵を設定してください。"
   need_docker
+  local now
+  now=$(version)
+  echo "$now" > app/VERSION
   compose build
   prepare_backups
   compose up -d
-  echo "✅ 起動しました。記録は「room logs」で見られます。"
+  echo "✅ 起動しました。版: $now　記録は「room logs」で見られます。"
 }
 
 cmd_stop() { need_docker; compose stop; echo "⏹️  止めました。"; }
@@ -110,7 +116,8 @@ cmd_stop() { need_docker; compose stop; echo "⏹️  止めました。"; }
 cmd_status() {
   need_docker
   if running; then
-    echo "✅ 動いています"
+    echo "✅ 動いています　版: $(compose exec -T bot cat app/VERSION 2>/dev/null || echo 不明)"
+    if [ "$(cat app/VERSION 2>/dev/null)" != "$(version)" ]; then echo "⚠️  フォルダの版は $(version) です。「room start」で新しくなります。"; fi
     "${DOCKER[@]}" stats --no-stream --format 'CPU {{.CPUPerc}} / メモリ {{.MemUsage}}' "$(compose ps -q bot)"
   else
     echo "⏹️  止まっています"

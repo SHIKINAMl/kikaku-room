@@ -24,6 +24,8 @@ from .workspace import DOCS_BRANCH, GitError, Workspace
 
 log = logging.getLogger("kikaku-room")
 NAME = "企画ルーム"
+_VERSION = Path(__file__).parent / "VERSION"
+VERSION = _VERSION.read_text(encoding="utf-8").strip() if _VERSION.exists() else "不明"
 EVERY = 90   # GitHubを見に行く間隔（秒）
 GUIDES = {
     "bug_ch": "**不具合を1件につき1つ、投稿してください。**\n1. 題名に、何が起きたかを短く書く\n2. 本文に「何をしたら」「どうなったか」「本当はどうなるはずか」を書く（画像や動画があると助かります）\n3. 話がまとまったら「Issueにする」を押す\n\n直ると、同じスレッドに結果が届きます。",
@@ -282,6 +284,29 @@ class Bot(discord.Client):
         for key in ("plan", "progress", "meet", "test"):
             await desk.put(self, category_id, key)
 
+    async def freshen(self, guild, create: bool = False) -> list[str]:
+        """ボタンと案内を今の版にそろえる。create なら、足りないチャンネルも作る。うまくいかなかった場所を返す。"""
+        bad = []
+
+        async def attempt(name, work):
+            try:
+                await work
+            except (discord.HTTPException, Refuse, TypeError, ValueError) as e:
+                log.exception("更新に失敗（%s）", name)
+                bad.append(f"{name}（{type(e).__name__}: {cut(str(e), 100)}）")
+        for key in ("board", "idea", "shelf"):
+            await attempt(desk.PLACES[key][0], desk.put(self, 0, key))
+        for p in self.store.projects():
+            if p["archived"]:
+                continue
+            c = p["category_id"]
+            if create and p["confirmed"]:
+                await attempt(f"{p['name']}のチャンネル", self.open_channels(guild, c))
+                continue
+            for key in ("plan", "progress", "meet", "test"):
+                await attempt(f"{p['name']}の{desk.PLACES[key][0]}", desk.put(self, c, key))
+        return bad
+
     async def dress_forum(self, category_id, key: str, forum, tags: list[str]) -> None:
         """絵文字、タグ、最初の投稿をそろえる。足りないと、管理する人にDiscordの準備リストが出続けるため。"""
         if getattr(forum, "type", None) != discord.ChannelType.forum:
@@ -342,6 +367,9 @@ class Bot(discord.Client):
             await server.try_prepare(self, guild)
             await server.catch_up(self, guild)
         await upkeep.awake(self) if not self.patrol else None
+        if guild and self.store.meta("prepared") and self.store.meta("version") != VERSION:   # 新しい版にしたら、ボタンも新しくする
+            await self.freshen(guild)
+            self.store.meta("version", VERSION)
         if not self.patrol:
             self.patrol = asyncio.create_task(self.watch())
 
