@@ -10,10 +10,11 @@ import discord
 
 from app import admin
 from app.bot import Bot
-from app.common import Common, parse_skill, read_upload
+from app.common import parse_skill, read_upload
 from app.settings import COMMON, clean
 from app.store import Store
-from tests.test_discord import Chan, guild
+from app.ui import Refuse
+from tests.fakes import Chan, Guild
 from tests.test_setup import cfg
 
 SKILL = "---\nname: Code Review\ndescription: 見るとき\nallowed-tools: Bash\nhooks: {}\n---\n本文"
@@ -42,13 +43,13 @@ def make_zip(files):
 class AdminTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.bot = Bot(cfg(1), Store(":memory:"))
-        self.g = guild()
+        self.g = Guild()
         self.ch = {k: Chan(self.g) for k in ("settings_ch", "shared_ch", "history_ch")}
         self.bot.get_channel = {c.id: c for c in self.ch.values()}.get
         for k, c in self.ch.items():
             self.bot.store.meta(k, c.id)
             c.get_partial_message = self.partial(c)
-        self.bot.store.run("INSERT INTO projects(category_id,name,member_role,dev_role) VALUES(7,'企画',1,2)")
+        self.bot.store.run("INSERT INTO projects(category_id,name,member_role,lead_role) VALUES(7,'企画',1,2)")
         await self.bot.space(7).create("企画")
 
     @staticmethod
@@ -64,20 +65,27 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
 
     def test_values(self):
         self.assertEqual(clean("monthly_limit", " 5.50 "), "5.5")
-        self.assertEqual(clean("commands", "npm  test\nnpm test\npython -m pytest"), "npm test\npython -m pytest")
-        for key, bad in (("monthly_limit", "nan"), ("monthly_limit", "-1"), ("wait_minutes", "abc"), ("web", "maybe"), ("commands", "rm x"),
-                         ("commands", "python"), ("commands", "bash -c"), ("commands", "ls; rm"), ("commands", "/usr/bin/sudo ls"), ("commands", "a*")):
+        self.assertEqual(clean("wip", "3.0"), "3")
+        for key, bad in (("monthly_limit", "nan"), ("monthly_limit", "-1"), ("wait_minutes", "abc"), ("web", "maybe"), ("digest_hour", "24")):
             with self.assertRaises(ValueError, msg=(key, bad)):
                 clean(key, bad)
 
     def test_inheritance_and_budget(self):
-        s, p = self.bot.settings, self.bot.store.project(7)
-        self.assertEqual(s.get(7, "model_work"), "b")
-        s.set(COMMON, "monthly_limit", "8"); self.assertEqual(s.number(7, "monthly_limit"), 8)
-        s.set(7, "monthly_limit", "3"); self.assertEqual(s.number(7, "monthly_limit"), 3)
-        self.bot.store.add_usage(7, 2.5); self.assertEqual(self.bot.budget(p), 0.5)
-        s.set(COMMON, "total_limit", "2.6"); self.assertAlmostEqual(self.bot.budget(p), 0.1)
-        s.set(7, "monthly_limit", None); self.assertEqual(s.number(7, "monthly_limit"), 8)
+        s = self.bot.settings
+        self.assertEqual(s.get(7, "model_deep"), "b")
+        s.set(COMMON, "monthly_limit", "8")
+        self.assertEqual(s.number(7, "monthly_limit"), 8)
+        s.set(7, "monthly_limit", "3")
+        self.assertEqual(s.number(7, "monthly_limit"), 3)
+        self.bot.store.add_usage(7, 2.5)
+        self.assertEqual(self.bot.budget(7), 0.5)
+        s.set(COMMON, "total_limit", "2.6")
+        self.assertAlmostEqual(self.bot.budget(7), 0.1)
+        s.set(7, "monthly_limit", None)
+        self.assertEqual(s.number(7, "monthly_limit"), 8)
+        s.set(COMMON, "total_limit", "1")
+        with self.assertRaises(Refuse):
+            self.bot.budget(7)
 
     def test_skill_import(self):
         skill = parse_skill(SKILL)
@@ -111,11 +119,11 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         i = press(True)
         await admin.open_setting(self.bot, i, COMMON, "monthly_limit")
         modal = i.response.send_modal.await_args.args[0]
-        for text in ("20", "たくさん"):
-            j = press(True)
-            modal.fields[0]._value = text
-            await modal.on_submit(j)
-        self.assertIn("数字で", j.response.send_message.await_args.args[0])
+        modal.fields[0]._value = "20"
+        await modal.on_submit(press(True))
+        modal.fields[0]._value = "たくさん"
+        with self.assertRaisesRegex(ValueError, "数字で"):
+            await modal.on_submit(press(True))
         self.assertEqual(self.bot.settings.get(7, "monthly_limit"), "20")
         self.assertIn("10 → 20", self.ch["history_ch"].messages[0].content)
         self.assertEqual(len(self.ch["settings_ch"].messages), 1)
@@ -127,7 +135,7 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         modal = i.response.send_modal.await_args.args[0]
         modal.fields[0]._value = "敬語で"
         await modal.on_submit(press(True))
-        self.assertEqual(self.bot.setup_for(7, planning=True).rules.strip(), "敬語で")
+        self.assertEqual(self.bot.common.rules.strip(), "敬語で")
         i = press(roles=[2])
         await admin.open_rules(self.bot, i, 7)
         modal = i.response.send_modal.await_args.args[0]
@@ -140,36 +148,10 @@ class AdminTest(unittest.IsolatedAsyncioTestCase):
         for f, v in zip(modal.fields, ("Plan Review", "頼まれたとき", "手順")):
             f._value = v
         await modal.on_submit(press(True))
-        self.assertEqual(self.bot.setup_for(7, planning=False).skills, ("plan-review",))
+        self.assertEqual(admin.skills_for(self.bot, 7), ["plan-review"])
         self.assertEqual(len(self.ch["shared_ch"].messages), 2)
         self.bot.settings.set(7, "skills_off", json.dumps(["plan-review"]))
-        self.assertEqual(self.bot.setup_for(7, planning=False).skills, ())
-
-    async def test_setup_twice(self):
-        """/setup は何度実行しても、チャンネルを重複して作らない。"""
-        self.bot.store.run("DELETE FROM meta")
-        made = {}
-        role = MagicMock(id=900, mention="@管理者")
-        category = MagicMock(id=901)
-
-        async def create(name, **kw):
-            c = Chan(self.g)
-            c.get_partial_message = self.partial(c)
-            made[c.id] = c
-            return c
-        category.create_text_channel = AsyncMock(side_effect=create)
-        self.bot.get_channel = lambda n: made.get(n) or (category if n == 901 else None)
-        i = press(True)
-        i.guild.get_role = lambda n: role if n == 900 else None
-        i.guild.create_role = AsyncMock(return_value=role)
-        i.guild.create_category = AsyncMock(return_value=category)
-        i.user.add_roles = AsyncMock()
-        setup = self.bot.tree.get_command("setup")
-        await setup.callback(i)
-        await setup.callback(i)
-        self.assertEqual(len(made), 3)
-        i.guild.create_role.assert_awaited_once()
-        self.assertEqual([len(c.messages) for c in made.values()], [1, 1, 0])
+        self.assertEqual(admin.skills_for(self.bot, 7), [])
 
     def test_commands_and_panel(self):
         for c in self.bot.tree.get_commands():

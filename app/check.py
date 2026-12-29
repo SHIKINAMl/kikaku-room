@@ -8,7 +8,7 @@ from .bot import NAME, invite_url
 
 DISCORD = "https://discord.com/api/v10"
 CLAUDE = "https://api.anthropic.com/v1/models/"
-MESSAGE_CONTENT = 1 << 18 | 1 << 19
+INTENTS = {"Message Content Intent": 1 << 18 | 1 << 19, "Server Members Intent": 1 << 14 | 1 << 15}
 
 
 async def get(session, url, headers):
@@ -24,8 +24,9 @@ async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
         results.append((False, f"Discordのトークンが使えません（{status}）。DISCORD_TOKEN を確認してください。"))
     else:
         results.append((True, f"Discordのボット: {app['name']}"))
-        on = bool(app.get("flags", 0) & MESSAGE_CONTENT)
-        results.append((on, "Message Content Intent" if on else "Bot ページで Message Content Intent をオンにしてください。"))
+        for name, bits in INTENTS.items():
+            on = bool(app.get("flags", 0) & bits)
+            results.append((on, name if on else f"Bot ページで {name} をオンにしてください。"))
         _, guilds = await get(session, f"{DISCORD}/users/@me/guilds", auth)
         names = {int(g["id"]): g["name"] for g in guilds}
         if not names:
@@ -37,7 +38,21 @@ async def check(cfg, api_key: str, session) -> list[tuple[bool, str]]:
                             + "\n   ".join(f"{i}  {n}" for i, n in names.items())))
         else:
             results.append((True, f"使うサーバー: {names[cfg.guild_id] if cfg.guild_id else next(iter(names.values()))}"))
-    for model in dict.fromkeys((cfg.model_plan, cfg.model_work)):
+    if cfg.github_token:
+        status, me = await get(session, "https://api.github.com/user", {"Authorization": f"Bearer {cfg.github_token}", "User-Agent": "kikaku-room"})
+        results.append((status == 200, f"GitHubの鍵: {me['login']}" if status == 200 else f"GitHubの鍵が使えません（{status}）。GITHUB_TOKEN を確認してください。"))
+        if status == 200 and cfg.github_org:
+            status, _ = await get(session, f"https://api.github.com/orgs/{cfg.github_org}", {"Authorization": f"Bearer {cfg.github_token}", "User-Agent": "kikaku-room"})
+            results.append((status == 200, f"リポジトリを作る場所: {cfg.github_org}" if status == 200 else f"Organization「{cfg.github_org}」が見つかりません。GITHUB_ORG を確認してください。"))
+    elif not cfg.github_personal:
+        results.append((True, "GitHubの鍵: なし（企画と役割分担だけ使えます）"))
+    if cfg.github_personal:
+        status, me = await get(session, "https://api.github.com/user", {"Authorization": f"Bearer {cfg.github_personal}", "User-Agent": "kikaku-room"})
+        results.append((status == 200, f"個人のリポジトリ用の鍵: {me['login']}" if status == 200 else f"個人のリポジトリ用の鍵が使えません（{status}）。`room config` で貼り直してください。"))
+    if not api_key:
+        results.append((True, "ClaudeのAPIキー: なし（Claude以外の機能だけで動きます）"))
+        return results
+    for model in dict.fromkeys((cfg.model_light, cfg.model_deep)):
         status, _ = await get(session, CLAUDE + model, {"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         problem = {401: "APIキーが使えません。ANTHROPIC_API_KEY を確認してください。",
                    404: f"モデル {model} が見つかりません。"}.get(status, f"Claude APIのエラー（{status}）。")
@@ -52,7 +67,7 @@ async def run() -> bool:
     cfg = config.load()
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            results = await check(cfg, os.environ["ANTHROPIC_API_KEY"].strip(), session)
+            results = await check(cfg, os.environ.get("ANTHROPIC_API_KEY", "").strip(), session)
     except (aiohttp.ClientError, asyncio.TimeoutError):
         print("❌ インターネットに接続できませんでした。")
         return False
@@ -60,7 +75,7 @@ async def run() -> bool:
     for ok, text in results:
         print("✅" if ok else "❌", text)
     good = all(ok for ok, _ in results)
-    print("\n準備ができました。APIのクレジット残高はConsoleで確認してください。" if good else "\n❌ を直してから、もう一度実行してください。")
+    print("\n準備ができました。" if good else "\n❌ を直してから、もう一度実行してください。")
     return good
 
 

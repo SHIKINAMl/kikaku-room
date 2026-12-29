@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+# 企画ルームを動かすPCの管理用コマンド（WSLとLinuxで共通）
+set -euo pipefail
+
+cd "$(dirname "$(readlink -f "$0")")/.."
+IMAGE=kikaku-room
+VOLUME=kikaku-room-data
+KEEP=10   # 残すバックアップの数
+
+die() { echo "❌ $*" >&2; exit 1; }
+is_wsl() { grep -qi microsoft /proc/version 2>/dev/null; }
+
+DOCKER=(docker)
+need_docker() {
+  command -v docker >/dev/null || die "Dockerが入っていません。先に ./install.sh を実行してください。"
+  if ! docker info >/dev/null 2>&1; then
+    DOCKER=(sudo docker)
+    "${DOCKER[@]}" info >/dev/null 2>&1 || die "Dockerが動いていません。「sudo systemctl start docker」を試してください。"
+  fi
+}
+compose() { "${DOCKER[@]}" compose "$@"; }
+running() { [ -n "$(compose ps -q --status running bot 2>/dev/null)" ]; }
+
+# ボット（番号1000の利用者）と自分の両方が、backups を読み書きできるようにする
+prepare_backups() {
+  mkdir -p backups
+  "${DOCKER[@]}" run --rm -u root --entrypoint sh -v "$PWD/backups:/backup" "$IMAGE" \
+    -c "chown 1000:$(id -g) /backup && chmod 2770 /backup"
+}
+
+# .env の1行を書き換える。値は画面にもコマンドの履歴にも出さない
+set_value() {
+  local key=$1 value=$2 tmp
+  tmp=$(mktemp .env.XXXXXX)
+  { grep -v "^${key}=" .env || true; printf '%s=%s\n' "$key" "$value"; } > "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" .env
+}
+
+# 鍵の形。打ち間違いや、貼り付けの失敗に気づくため
+shape_of() {
+  case "$1" in
+    DISCORD_TOKEN) echo '^[A-Za-z0-9_-]{18,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$' ;;
+    ANTHROPIC_API_KEY) echo '^sk-ant-[A-Za-z0-9_-]{20,}$' ;;
+    GITHUB_TOKEN|GITHUB_TOKEN_PERSONAL) echo '^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$' ;;
+    *) echo '^https://[!-~]+$' ;;
+  esac
+}
+
+ask_value() {
+  local key=$1 label=$2 now value state=""
+  now=$(sed -n "s/^${key}=//p" .env | tail -1)
+  if [ -n "$now" ]; then
+    if [[ $now =~ $(shape_of "$key") ]]; then state="（設定済み。変えないならEnter、消すなら - ）"; else state="（⚠️ 今の値は壊れています。貼り直すか、消すなら - ）"; fi
+  fi
+  while true; do
+    read -rsp "$label$state: " value || die "中止しました。"
+    echo
+    # 貼り付けの目印や、見えない文字を取り除く
+    value=$(printf '%s' "$value" | sed $'s/\x1b\\[20[01]~//g' | LC_ALL=C tr -cd '!-~' | tr -d "\"'")
+    case "$value" in
+      "") if [[ $state == *壊れて* ]]; then echo "   ⚠️ 何も受け取れませんでした。右クリックか Ctrl+Shift+V で貼ってください。"; continue; fi; return ;;
+      -) set_value "$key" ""; echo "   消しました。"; return ;;
+    esac
+    if [[ $value =~ $(shape_of "$key") ]]; then
+      set_value "$key" "$value"
+      echo "   ✅ 受け取りました（${#value}文字）"
+      return
+    fi
+    echo "   ⚠️ 鍵の形が違います（${#value}文字）。全体をコピーして、右クリックか Ctrl+Shift+V で貼ってください。飛ばすならEnter。"
+  done
+}
+
+cmd_config() {
+  local value
+  [ -f .env ] || cp .env.example .env
+  chmod 600 .env
+  echo "鍵を貼ってください（右クリックか Ctrl+Shift+V）。安全のため、鍵は画面に出ません。"
+  ask_value DISCORD_TOKEN "Discordのトークン"
+  ask_value ANTHROPIC_API_KEY "ClaudeのAPIキー（あとで設定するならEnter）"
+  ask_value GITHUB_TOKEN "GitHubの鍵（使わないならEnter）"
+  local org
+  org=$(sed -n 's/^GITHUB_ORG=//p' .env | tail -1)
+  read -rp "企画のリポジトリを作るOrganizationの名前（使わないならEnter${org:+。今は $org}）: " value
+  value=$(printf '%s' "$value" | tr -d '[:space:]')
+  if [ -n "$value" ]; then set_value GITHUB_ORG "$value"; fi
+  ask_value GITHUB_TOKEN_PERSONAL "個人アカウントのリポジトリ用のGitHubの鍵（使わないならEnter）"
+  ask_value HEARTBEAT_URL "止まったことを知らせるサービスのURL（使わないならEnter）"
+  echo "✅ .env に保存しました。"
+}
+
+cmd_check() {
+  [ -f .env ] || die "先に「room config」で鍵を設定してください。"
+  need_docker
+  compose build -q
+  compose run --rm bot python -m app.check
+}
+
+# 今の版の名前を残す。Discordの /setup と room status に出る
+version() { git log -1 --format='%h（%cd）' --date=format:'%m/%d %H:%M' 2>/dev/null || echo 不明; }
+
+cmd_start() {
+  [ -f .env ] || die "先に「room config」で鍵を設定してください。"
+  need_docker
+  local now
+  now=$(version)
+  echo "$now" > app/VERSION
+  compose build
+  prepare_backups
+  compose up -d
+  echo "✅ 起動しました。版: $now　記録は「room logs」で見られます。"
+}
+
+cmd_stop() { need_docker; compose stop; echo "⏹️  止めました。"; }
+
+cmd_status() {
+  need_docker
+  if running; then
+    echo "✅ 動いています　版: $(compose exec -T bot cat app/VERSION 2>/dev/null || echo 不明)"
+    if [ "$(cat app/VERSION 2>/dev/null)" != "$(version)" ]; then echo "⚠️  フォルダの版は $(version) です。「room start」で新しくなります。"; fi
+    "${DOCKER[@]}" stats --no-stream --format 'CPU {{.CPUPerc}} / メモリ {{.MemUsage}}' "$(compose ps -q bot)"
+  else
+    echo "⏹️  止まっています"
+  fi
+  df -h --output=avail . | tail -1 | xargs -I{} echo "ディスクの空き: {}"
+  local last
+  last=$(find backups -name '*.tgz' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+  echo "最後のバックアップ: ${last:-なし}"
+  if voice_on; then echo "録音と文字起こし: オン"; else echo "録音と文字起こし: オフ"; fi
+}
+
+cmd_logs() { need_docker; compose logs --tail 60 "$@"; }
+
+cmd_backup() {
+  need_docker
+  "${DOCKER[@]}" volume inspect "$VOLUME" >/dev/null 2>&1 || die "まだデータがありません。"
+  local name was=no
+  name="room-$(date +%Y%m%d-%H%M%S).tgz"
+  prepare_backups
+  # 書き込みの途中を写さないように、少しだけ止める
+  if running; then was=yes; compose stop -t 20 >/dev/null 2>&1; fi
+  local ok=yes
+  "${DOCKER[@]}" run --rm -u root --entrypoint tar -v "$VOLUME:/data:ro" -v "$PWD/backups:/backup" "$IMAGE" \
+    czf "/backup/$name.part" -C /data . || ok=no
+  if [ "$was" = yes ]; then compose start >/dev/null 2>&1; fi
+  if [ "$ok" = no ]; then rm -f "backups/$name.part" 2>/dev/null || true; die "バックアップに失敗しました。"; fi
+  "${DOCKER[@]}" run --rm -u root --entrypoint sh -v "$PWD/backups:/backup" "$IMAGE" \
+    -c "mv /backup/$name.part /backup/$name && chown $(id -u):$(id -g) /backup/$name && chmod 600 /backup/$name"
+  find backups -name 'room-*.tgz' | sort -r | tail -n +$((KEEP + 1)) | xargs -r rm --
+  echo "✅ backups/$name に保存しました。"
+  echo "   会話や企画の中身が入っています。別のPCやUSBメモリにも写し、公開の場所には置かないでください。"
+}
+
+voice_on() { grep -qx 'VOICE=on' .env 2>/dev/null; }
+
+cmd_voice() {
+  [ -f .env ] || die "先に「room config」で鍵を設定してください。"
+  need_docker
+  case "${1:-}" in
+    on)
+      local memory
+      memory=$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)
+      if [ "$memory" -lt 5 ]; then echo "⚠️  メモリが約${memory}GBしかありません。文字起こしの間、PCがとても重くなるかもしれません。"; fi
+      set_value VOICE on
+      set_value COMPOSE_PROFILES voice
+      cmd_start
+      echo "   会議のスレッドに「録音する」が出ます（新しく作った会議から）。初めての文字起こしでは、部品の受け取りに時間がかかります。" ;;
+    off)
+      set_value VOICE off
+      set_value COMPOSE_PROFILES ""
+      compose --profile voice rm -sf recorder transcriber >/dev/null
+      cmd_start
+      echo "   録音と文字起こしを止めました。" ;;
+    *) die "使い方: room voice on または room voice off" ;;
+  esac
+}
+
+cmd_restore() {
+  local file=${1:-} answer
+  [ -f "$file" ] || die "使い方: room restore ファイル名（例: room restore backups/room-20270101-120000.tgz）"
+  file=$(readlink -f "$file")
+  gzip -t "$file" 2>/dev/null || die "ファイルが壊れているようです。"
+  need_docker
+  read -rp "今のデータを消して、$(basename "$file") の内容に戻します。よければ「はい」と入力: " answer
+  [ "$answer" = "はい" ] || die "中止しました。"
+  compose build -q
+  compose create >/dev/null 2>&1
+  compose stop >/dev/null 2>&1 || true
+  "${DOCKER[@]}" run --rm -u root --entrypoint sh -v "$VOLUME:/data" -v "$file:/backup.tgz:ro" "$IMAGE" \
+    -c 'tar tzf /backup.tgz >/dev/null && find /data -mindepth 1 -delete && tar xzf /backup.tgz -C /data'
+  echo "✅ 戻しました。「room start」で起動してください。"
+}
+
+cmd_update() {
+  need_docker
+  [ -d .git ] || die "git clone で入れた場合だけ使えます。"
+  if "${DOCKER[@]}" volume inspect "$VOLUME" >/dev/null 2>&1; then cmd_backup; fi
+  git pull --ff-only || die "更新を取り込めませんでした。このフォルダのファイルを書き換えていないか確認してください。"
+  cmd_start
+  "${DOCKER[@]}" image prune -f >/dev/null
+}
+
+startup_file() {
+  local dir
+  dir=$(powershell.exe -NoProfile -Command '[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Environment]::GetFolderPath("Startup")' | tr -d '\r')
+  [ -n "$dir" ] || die "Windowsのスタートアップの場所が分かりませんでした。"
+  echo "$(wslpath -u "$dir")/kikaku-room.cmd"
+}
+
+cmd_autostart() {
+  is_wsl || { echo "Linuxでは設定しなくても、PCの起動と一緒に動きます。"; return; }
+  local file
+  file=$(startup_file)
+  if [ "${1:-on}" = off ]; then
+    rm -f "$file"
+    echo "✅ 自動起動をやめました。"
+    return
+  fi
+  # サインインしたときにWSLを立ち上げ、動かし続ける。Dockerとボットは、WSLの中で自動で始まる
+  local run="Start-Process wsl.exe -WindowStyle Hidden -ArgumentList '-d','${WSL_DISTRO_NAME}','--exec','sleep','infinity'"
+  printf '@powershell -NoProfile -WindowStyle Hidden -Command "%s"\r\n' "$run" > "$file"
+  powershell.exe -NoProfile -Command "$run"
+  echo "✅ Windowsにサインインすると、自動で動くようにしました。"
+  echo "   PCを付けっぱなしにするには、Windowsの設定でスリープも切ってください。"
+}
+
+cmd_help() {
+  cat <<'HELP'
+使い方: room コマンド
+
+  config      鍵を設定する（画面には出ません）
+  check       設定を確かめ、招待URLを出す
+  start       起動する
+  stop        止める
+  status      動いているか、メモリ、最後のバックアップを見る
+  logs        記録を見る（logs -f で見続ける。やめるときは Ctrl+C）
+  backup      データを今すぐ保存する（毎日の自動バックアップとは別）
+  restore     保存したデータに戻す
+  update      バックアップしてから、新しい版にする
+  voice       会議の録音と文字起こしを使う・止める（voice on / voice off）
+  autostart   WSLで、Windowsと一緒に動くようにする（autostart off でやめる）
+HELP
+}
+
+name=${1:-help}
+shift || true
+case "$name" in
+  config|check|start|stop|status|logs|backup|restore|update|voice|autostart|help) "cmd_$name" "$@" ;;
+  *) cmd_help; exit 1 ;;
+esac

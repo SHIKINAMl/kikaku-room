@@ -65,22 +65,28 @@ def parse_skill(text: str, fallback_name: str = "") -> Skill:
     return skill
 
 
-def read_upload(filename: str, data: bytes) -> Skill:
-    if filename.lower().endswith(".md"):
-        return parse_skill(data.decode("utf-8", errors="replace"), "")
+def unzip(data: bytes, max_files: int, max_bytes: int) -> dict[PurePosixPath, bytes]:
+    """zipを安全に開く。外を指す名前、リンク、大きすぎるものは断る。"""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = [e for e in archive.infolist() if not e.is_dir() and "__MACOSX" not in e.filename]
-        if len(entries) > MAX_FILES or sum(e.file_size for e in entries) > MAX_BYTES:
-            raise ValueError("ファイルが多すぎるか、大きすぎます（100個・5MBまで）。")
+        if len(entries) > max_files or sum(e.file_size for e in entries) > max_bytes:
+            raise ValueError(f"ファイルが多すぎるか、大きすぎます（{max_files}個・{max_bytes // 1024 // 1024}MBまで）。")
         files = {}
         for e in entries:
             path = PurePosixPath(e.filename.replace("\\", "/"))
-            if path.is_absolute() or ".." in path.parts or ":" in path.parts[0] or stat.S_ISLNK(e.external_attr >> 16):
+            if path.is_absolute() or ".." in path.parts or ".git" in path.parts or ":" in path.parts[0] or stat.S_ISLNK(e.external_attr >> 16):
                 raise ValueError("使えない場所を指すファイルが入っています。")
             files[path] = archive.read(e)
+        return files
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
         raise ValueError("zipを開けませんでした。") from None
+
+
+def read_upload(filename: str, data: bytes) -> Skill:
+    if filename.lower().endswith(".md"):
+        return parse_skill(data.decode("utf-8", errors="replace"), "")
+    files = unzip(data, MAX_FILES, MAX_BYTES)
     tops = [p for p in files if p.name == "SKILL.md" and len(p.parts) <= 2]
     if len(tops) != 1:
         raise ValueError("zipの直下か、1つ目のフォルダの中に、SKILL.md を1つだけ入れてください。")
