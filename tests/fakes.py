@@ -103,7 +103,9 @@ class Forum(Chan):
     async def create_thread(self, name, content, **kw):
         t = self.guild.add(Thread(self, name))
         t.owner_id = 1
-        return types.SimpleNamespace(thread=t, message=await t.send(content))
+        m = await t.send(content)
+        m.id = t.id
+        return types.SimpleNamespace(thread=t, message=m)
 
 
 class Thread(Chan):

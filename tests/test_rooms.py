@@ -422,6 +422,25 @@ class RoomsTest(Base):
         self.assertIn("止まっている間の話", calls[0])
         self.assertIn("あとで気づいてほしい", calls[1])
 
+    async def test_buttons_stay_at_the_bottom(self):
+        await self.start()
+        for key in ("plan_ch", "progress_ch"):
+            box = self.ch(key)
+            await box.send("ほかの投稿")
+            await self.bot.patrol_once()
+            self.assertIsNotNone(box.messages[-1].kw.get("view"))
+            count, last = len(box.messages), box.messages[-1]
+            await self.bot.patrol_once()   # もう一番下にあれば、出し直さない
+            self.assertEqual((len(box.messages), box.messages[-1]), (count, last))
+        await self.write(self.ch("plan_ch"), self.taro, "ボタン")
+        self.assertIsNotNone(self.ch("plan_ch").messages[-1].kw.get("view"))
+        # 話している最中は、割り込まない
+        box = self.ch("plan_ch")
+        m = await box.send("今の話")
+        m.id = discord.utils.time_snowflake(discord.utils.utcnow())
+        await self.bot.patrol_once()
+        self.assertIs(box.messages[-1], m)
+
     async def test_forums_are_dressed(self):
         await self.start()
         for key in ("bug_ch", "talk_ch", "asset_ch"):
@@ -435,6 +454,19 @@ class RoomsTest(Base):
         await self.cmd("setup", self.boss, None)
         self.assertTrue(f.default_reaction_emoji and f.available_tags)
         self.assertEqual(len(f.threads), 1)
+        # 案内の文が変わったら、前の投稿を書き直す
+        f.threads[0].messages[0].content = "古い案内"
+        await self.bot.freshen(self.g)
+        self.assertIn("［Issueにする］", f.threads[0].messages[0].content)
+        # 文字で打っても、ボタンが出る
+        t = await self.topic(kind="talk_ch")
+        await self.write(t, self.taro, "Issueにする")
+        self.assertEqual([x.item.label for x in t.messages[-1].kw["view"].children][0], "Issueにする")
+        count = len(t.messages)
+        await self.write(t, self.taro, "あとでIssueにすると思う")
+        self.assertEqual(len(t.messages), count + 1)
+        self.store.run("DELETE FROM topics")
+        t.messages.clear()
         await self.bot.patrol_once()
         self.assertIsNone(self.store.one("SELECT 1 FROM topics"))
 
@@ -449,7 +481,7 @@ class RoomsTest(Base):
         # 起動しただけでも、古いボタンが新しくなる
         old.kw["view"] = None
         self.assertEqual(await self.bot.freshen(self.g), [])
-        self.assertIsNotNone(old.kw["view"])
+        self.assertIsNotNone(box.messages[-1].kw["view"])
 
     async def test_take_over_without_repo(self):
         i = await (await self.hit("take_new", self.boss)).fill("紙のゲーム", "")
@@ -774,7 +806,7 @@ class RoomsTest(Base):
         for _ in range(2):
             await self.bot.patrol_once()
         self.assertEqual(ch.text().count("🌅"), 1)
-        self.assertIn("重なっています", ch.messages[-1].content)
+        self.assertIn("重なっています", next(m.content for m in ch.messages if "🌅" in m.content))
         await tracker.feed(self.bot, self.c, "昼")
         self.assertFalse(ch.messages[-1].kw["silent"])
 

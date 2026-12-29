@@ -2,6 +2,7 @@
 import discord
 
 from . import assets, tracker, when
+from .store import now
 from .text import cut
 from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, buttons, field, on, pick_one, say
 
@@ -34,7 +35,7 @@ async def put(bot, category_id, key: str, move: bool = False) -> None:
     where = {"category_id": category_id, "key": key}
     row = bot.store.one("SELECT * FROM places WHERE category_id=? AND key=?", category_id, key)
     old = channel.get_partial_message(row["panel_msg"]) if row and row["panel_msg"] else None
-    if old and not move:
+    if old and (not move or channel.last_message_id == old.id):
         try:
             return await old.edit(embed=embed, view=view)
         except discord.NotFound:
@@ -48,11 +49,15 @@ async def put(bot, category_id, key: str, move: bool = False) -> None:
             await old.delete()
         except discord.NotFound:
             pass
-    elif key in ("plan", "progress"):
-        try:
-            await message.pin()
-        except discord.HTTPException:
-            pass
+
+
+async def sink(bot, category_id) -> None:
+    """流れて埋もれた案内を、会話が落ち着いてから一番下に出し直す。ピン留めの一覧ではボタンが押せないため。"""
+    for row in bot.store.all("SELECT * FROM places WHERE category_id=? AND panel_msg IS NOT NULL", category_id):
+        channel = channel_of(bot, category_id, row["key"]) if row["key"] in PLACES else None
+        last = channel.last_message_id if channel else None
+        if last and last != row["panel_msg"] and discord.utils.snowflake_time(last).timestamp() < now() - 600:
+            await put(bot, category_id, row["key"], move=True)
 
 
 @place("plan", "💬 企画の相談", "ふだんの相談は、ここにそのまま書いてください。")

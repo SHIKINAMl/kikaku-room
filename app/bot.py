@@ -28,9 +28,12 @@ _VERSION = Path(__file__).parent / "VERSION"
 VERSION = _VERSION.read_text(encoding="utf-8").strip() if _VERSION.exists() else "不明"
 EVERY = 90   # GitHubを見に行く間隔（秒）
 GUIDES = {
-    "bug_ch": "**不具合を1件につき1つ、投稿してください。**\n1. 題名に、何が起きたかを短く書く\n2. 本文に「何をしたら」「どうなったか」「本当はどうなるはずか」を書く（画像や動画があると助かります）\n3. 話がまとまったら「Issueにする」を押す\n\n直ると、同じスレッドに結果が届きます。",
-    "talk_ch": "**新機能、仕様変更、公開の準備などを、1つの話題につき1つ投稿してください。**\n- 決めたいときは「投票で決める」\n- 会議で話したいときは「会議で話す」\n- 作業になったら「Issueにする」",
-    "asset_ch": "**絵・音・3Dの依頼と提出の場所です。素材1つにつき1つ投稿してください。**\n- 作ってほしいとき: 「依頼にする」\n- できたとき: スレッドにファイルを投稿して「提出する」\n\nGitHubを使わなくても参加できます。"}
+    "bug_ch": "**不具合を1件につき1つ、投稿してください。**\n1. 右上の「新しい投稿」を押し、題名に何が起きたかを短く書く\n2. 本文に、何をしたら、どうなったか、本当はどうなるはずかを書く（画像や動画があると助かります）\n"
+              "3. 投稿すると、ボットがスレッドの中に**ボタン**を出します。話がまとまったら **［Issueにする］** のボタンを押す\n\n直ると、同じスレッドに結果が届きます。",
+    "talk_ch": "**新機能、仕様変更、公開の準備などを、1つの話題につき1つ投稿してください。**\n投稿すると、ボットがスレッドの中に**ボタン**を出します。\n- **［Issueにする］** 作業として登録する\n"
+               "- **［投票で決める］** 選択肢を出して決める\n- **［会議で話す］** 次の会議の議題に入れる",
+    "asset_ch": "**絵・音・3Dの依頼と提出の場所です。素材1つにつき1つ投稿してください。**\n投稿すると、ボットがスレッドの中に**ボタン**を出します。\n- 作ってほしいとき: **［依頼にする］** を押す\n"
+                "- できたとき: スレッドにファイルを投稿し、出てくる **［提出する］** を押す\n\nGitHubを使わなくても参加できます。"}
 FILES = Path(__file__).parent / "repo_files"
 PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
@@ -267,11 +270,7 @@ class Bot(discord.Client):
                 made = await category.create_text_channel(name, topic=topic, overwrites=rules["talk"])
             self.store.set_project(category_id, **{key: made.id})
         p = self.store.project(category_id)
-        for key, tags in (("bug_ch", ["遊べない", "見た目", "音", "その他"]), ("talk_ch", topics.TAGS), ("asset_ch", ["絵", "音", "3D", "募集中"])):
-            try:
-                await self.dress_forum(category_id, key, self.get_channel(p[key] or 0), tags)
-            except discord.HTTPException as e:
-                log.warning("フォーラムの設定を整えられません（%s）: %s", key, e)
+        await self.dress_forums(category_id)
         if not self.get_channel(p["progress_ch"] or 0):
             made = await category.create_text_channel("進捗", topic="Issue、PR、ブランチの状況（自動。閲覧専用）", overwrites=rules["look"])
             self.store.set_project(category_id, progress_ch=made.id)
@@ -282,7 +281,7 @@ class Bot(discord.Client):
                 made = await category.create_text_channel(name, topic=topic, overwrites=rules["panel"])
                 self.store.set_place(category_id, key, made.id)
         for key in ("plan", "progress", "meet", "test"):
-            await desk.put(self, category_id, key)
+            await desk.put(self, category_id, key, move=True)
 
     async def freshen(self, guild, create: bool = False) -> list[str]:
         """ボタンと案内を今の版にそろえる。create なら、足りないチャンネルも作る。うまくいかなかった場所を返す。"""
@@ -295,7 +294,7 @@ class Bot(discord.Client):
                 log.exception("更新に失敗（%s）", name)
                 bad.append(f"{name}（{type(e).__name__}: {cut(str(e), 100)}）")
         for key in ("board", "idea", "shelf"):
-            await attempt(desk.PLACES[key][0], desk.put(self, 0, key))
+            await attempt(desk.PLACES[key][0], desk.put(self, 0, key, move=True))
         for p in self.store.projects():
             if p["archived"]:
                 continue
@@ -303,9 +302,18 @@ class Bot(discord.Client):
             if create and p["confirmed"]:
                 await attempt(f"{p['name']}のチャンネル", self.open_channels(guild, c))
                 continue
+            await self.dress_forums(c)
             for key in ("plan", "progress", "meet", "test"):
-                await attempt(f"{p['name']}の{desk.PLACES[key][0]}", desk.put(self, c, key))
+                await attempt(f"{p['name']}の{desk.PLACES[key][0]}", desk.put(self, c, key, move=True))
         return bad
+
+    async def dress_forums(self, category_id) -> None:
+        p = self.store.project(category_id)
+        for key, tags in (("bug_ch", ["遊べない", "見た目", "音", "その他"]), ("talk_ch", topics.TAGS), ("asset_ch", ["絵", "音", "3D", "募集中"])):
+            try:
+                await self.dress_forum(category_id, key, self.get_channel(p[key] or 0), tags)
+            except discord.HTTPException as e:
+                log.warning("フォーラムの設定を整えられません（%s）: %s", key, e)
 
     async def dress_forum(self, category_id, key: str, forum, tags: list[str]) -> None:
         """絵文字、タグ、最初の投稿をそろえる。足りないと、管理する人にDiscordの準備リストが出続けるため。"""
@@ -316,7 +324,12 @@ class Bot(discord.Client):
             change["available_tags"] = [discord.ForumTag(name=t) for t in tags]
         if change:
             await forum.edit(**change)
-        if not self.store.place(category_id, f"guide_{key}"):
+        if old := self.store.place(category_id, f"guide_{key}"):
+            guide = self.get_channel(old) or await self.fetch_channel(old)
+            if guide.archived:
+                await guide.edit(archived=False)
+            await guide.get_partial_message(guide.id).edit(content=GUIDES[key])   # フォーラムでは、最初の投稿とスレッドの番号が同じ
+        else:
             made = await forum.create_thread(name="📖 このチャンネルの使い方", content=GUIDES[key], auto_archive_duration=10080)
             self.store.set_place(category_id, f"guide_{key}", made.thread.id)
             await made.thread.edit(pinned=True, locked=True)
@@ -391,10 +404,10 @@ class Bot(discord.Client):
 
     async def patrol_once(self, count: int = 0) -> None:
         """GitHubを使わない見回り。会議、投票、締め切り、バックアップなど。"""
-        jobs = [("運用", upkeep.tick, count), ("掲示板", plaza.tick), ("文字起こし", voice.tick)]
+        jobs = [("運用", upkeep.tick, count), ("掲示板", plaza.tick), ("共通の案内", desk.sink, 0), ("文字起こし", voice.tick)]
         for p in self.store.projects():
             if not p["archived"]:
-                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("朝の連絡", upkeep.morning))]
+                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("案内", desk.sink), ("朝の連絡", upkeep.morning))]
         for name, func, *args in jobs:
             try:
                 await func(self, *args)
@@ -451,6 +464,10 @@ class Bot(discord.Client):
                 await assets.posted(self, message, c)
         elif channel.id != p["plan_ch"]:
             return
+        if channel.id == p["plan_ch"] and message.clean_content.strip() == "ボタン":
+            await desk.put(self, c, "plan", move=True)
+        if isinstance(channel, discord.Thread) and message.id != channel.id:
+            await topics.typed(self, message, channel, c)
         # ボットには同じ名前のロールもある。どちらを選んでも、呼びかけとして受け取る
         if self.user in message.mentions or message.guild.self_role in message.role_mentions:
             self.spawn(self.chat(c, channel, message))
