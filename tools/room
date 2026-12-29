@@ -37,20 +37,45 @@ set_value() {
   mv "$tmp" .env
 }
 
+# 鍵の形。打ち間違いや、貼り付けの失敗に気づくため
+shape_of() {
+  case "$1" in
+    DISCORD_TOKEN) echo '^[A-Za-z0-9_-]{18,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$' ;;
+    ANTHROPIC_API_KEY) echo '^sk-ant-[A-Za-z0-9_-]{20,}$' ;;
+    GITHUB_TOKEN) echo '^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$' ;;
+    *) echo '^https://[!-~]+$' ;;
+  esac
+}
+
 ask_value() {
-  local key=$1 label=$2 now value
+  local key=$1 label=$2 now value state=""
   now=$(sed -n "s/^${key}=//p" .env | tail -1)
-  read -rsp "$label$([ -n "$now" ] && echo '（設定済み。変えないならEnter）'): " value
-  echo
-  value=$(printf '%s' "$value" | tr -d '[:space:]"'"'")
-  if [ -n "$value" ]; then set_value "$key" "$value"; fi
+  if [ -n "$now" ]; then
+    if [[ $now =~ $(shape_of "$key") ]]; then state="（設定済み。変えないならEnter、消すなら - ）"; else state="（⚠️ 今の値は壊れています。貼り直すか、消すなら - ）"; fi
+  fi
+  while true; do
+    read -rsp "$label$state: " value || die "中止しました。"
+    echo
+    # 貼り付けの目印や、見えない文字を取り除く
+    value=$(printf '%s' "$value" | sed $'s/\x1b\\[20[01]~//g' | LC_ALL=C tr -cd '!-~' | tr -d "\"'")
+    case "$value" in
+      "") if [[ $state == *壊れて* ]]; then echo "   ⚠️ 何も受け取れませんでした。右クリックか Ctrl+Shift+V で貼ってください。"; continue; fi; return ;;
+      -) set_value "$key" ""; echo "   消しました。"; return ;;
+    esac
+    if [[ $value =~ $(shape_of "$key") ]]; then
+      set_value "$key" "$value"
+      echo "   ✅ 受け取りました（${#value}文字）"
+      return
+    fi
+    echo "   ⚠️ 鍵の形が違います（${#value}文字）。全体をコピーして、右クリックか Ctrl+Shift+V で貼ってください。飛ばすならEnter。"
+  done
 }
 
 cmd_config() {
   local value
   [ -f .env ] || cp .env.example .env
   chmod 600 .env
-  echo "鍵を貼ってください。安全のため、貼っても画面には何も出ません。"
+  echo "鍵を貼ってください（右クリックか Ctrl+Shift+V）。安全のため、鍵は画面に出ません。"
   ask_value DISCORD_TOKEN "Discordのトークン"
   ask_value ANTHROPIC_API_KEY "ClaudeのAPIキー（あとで設定するならEnter）"
   ask_value GITHUB_TOKEN "GitHubの鍵（使わないならEnter）"

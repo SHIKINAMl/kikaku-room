@@ -34,6 +34,10 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse({"DISCORD_TOKEN", "GITHUB_TOKEN"} & set(os.environ))
         with patch.dict(os.environ, {**base, "ANTHROPIC_API_KEY": ""}, clear=True):
             self.assertFalse(config.load().ai)
+        for key in ("DISCORD_TOKEN", "GITHUB_TOKEN"):   # 貼り付けの失敗で混ざる文字
+            with patch.dict(os.environ, {**base, key: "abc\x16def"}, clear=True):
+                with self.assertRaisesRegex(SystemExit, key):
+                    config.load()
         with patch.dict(os.environ, {**base, "WAIT_MINUTES": "abc"}, clear=True):
             with self.assertRaisesRegex(SystemExit, "WAIT_MINUTES"):
                 config.load()

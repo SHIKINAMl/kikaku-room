@@ -1,5 +1,6 @@
 """設定。すべて .env から読み込む。"""
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,9 @@ class Config:
 def load() -> Config:
     if not os.environ.get("DISCORD_TOKEN", "").strip():
         raise SystemExit(".env の DISCORD_TOKEN が空です。README の「準備」を見て設定してください。")
+    for name in ("DISCORD_TOKEN", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"):
+        if not re.fullmatch(r"[!-~]*", os.environ.get(name, "").strip()):
+            raise SystemExit(f".env の {name} に、見えない文字か全角の文字が混ざっています。`room config` で貼り直してください（右クリックか Ctrl+Shift+V）。")
     config = Config(
         discord_token=os.environ["DISCORD_TOKEN"].strip(),
         github_token=os.environ.get("GITHUB_TOKEN", "").strip(),
