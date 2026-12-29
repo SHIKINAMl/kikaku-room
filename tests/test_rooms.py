@@ -285,8 +285,11 @@ class RoomsTest(Base):
         t = self.thread()
         await (await self.press("take_say", self.boss, t.id, t)).fill("1面まで動く", "", "音を入れる", "")
         await (await self.press("room_end", self.boss, t.id, t)).click("この内容で残す")
-        self.assertIn("1面まで動く", shown("docs/企画書.md"))
-        self.assertNotIn("（未定）", shown("docs/企画書.md"))
+        # 進み具合は企画書に書かず、自動の「今の状況」に任せる
+        self.assertNotIn("1面まで動く", shown("docs/企画書.md"))
+        await self.bot.patrol_once()
+        self.assertIn("音を入れる", shown("docs/今の状況.md"))
+        self.assertIn("blob/main/docs/仕様.md", shown("docs/今の状況.md"))
         # GitHubで変わったら追いかける。消えた文書は外す
         self.gh.papers = {"README.md": "# 剣のゲーム\n\n新しい説明です。", "docs/計画.md": "次の計画"}
         await self.go_poll()
@@ -314,6 +317,82 @@ class RoomsTest(Base):
         self.assertIn("直した企画書", shown("docs/企画書.md"))
         self.assertNotIn("出せなかった", (await self.press("docs_new", self.boss, channel=self.ch("plan_ch"))).said)
         self.assertTrue(docs.messages)
+
+    async def test_state_follows_work(self):
+        await self.start()
+        ws = self.bot.space(self.c)
+
+        async def state():
+            await self.bot.patrol_once()
+            return ws.read("docs/今の状況.md")
+        t = await self.topic()
+        self.assertIn(f"すり抜け → <#{t.id}>", (await state()).split("まだIssueになっていないバグ報告")[1])
+        n, _ = await self.make_issue()
+        self.gh.new_issue("絵を描く")
+        await self.go_poll()
+        text = await state()
+        self.assertIn(f"#{n} ジャンプで壁をすり抜ける（募集中・担当なし）", text.split("直っていない不具合")[1])
+        self.assertIn("絵を描く", text.split("残っていること")[1])
+        pr = self.gh.new_pull("壁を直す", "taro", f"{n}-wall", f"Closes #{n}")
+        await self.go_poll()
+        self.gh.merge(pr, closes=n)
+        await self.go_poll()
+        await self.press("fixed", self.hana, n)
+        text = await state()
+        self.assertIn("壁を直す", text.split("最近取り込んだ変更")[1])
+        self.assertNotIn("直っていない不具合", text)
+        # 変わらなければ、履歴を増やさない
+        before = await ws._git("rev-parse", "HEAD")
+        await state()
+        self.assertEqual(await ws._git("rev-parse", "HEAD"), before)
+
+    async def test_handover_is_absorbed(self):
+        self.gh.papers = {"README.md": "# 剣\n\n魔法陣のゲームです。", "docs/仕様.md": "敵は3種類"}
+        await (await (await self.hit("take_new", self.boss)).fill("ゲーム", "me/game")).click("引き継ぐ")
+        self.c = self.store.projects()[0]["category_id"]
+        await self.cmd("invite", self.boss, self.ch("plan_ch"), self.taro)
+        ws, t, plan = self.bot.space(self.c), self.thread(), self.ch("plan_ch")
+        await (await self.press("take_say", self.boss, t.id, t)).fill("", "2Dで作る", "終わった作業", "")
+        await ws.decide("2Dで作る", "管理")
+        await self.cmd("setup", self.boss, None)
+        labels = lambda: [x.item.label for x in plan.messages[-1].kw["view"].children]
+        self.assertIn("引き継ぎを資料にまとめる", labels())
+        self.assertIn("まとめ役か", (await self.press("take_plan", self.taro, channel=plan)).said)
+
+        async def read(answer):
+            self.replies.append(answer)
+            i = await self.press("take_plan", self.boss, channel=plan)
+            self.assertIn("Opus", i.said)
+            await i.click("読んでもらう")
+            await asyncio.gather(*self.bot.tasks)
+        good = ("===企画書===\n# 企画書: ゲーム\n\n## 主な内容\n\n敵は3種類で、魔法陣を育てて戦う。強さは陣の大きさで決まる。\n===決定事項===\n- 2Dで作る\n- 敵は3種類\n"
+                "===ルール===\n- 保存の処理を変える前に相談する\n===残っていること===\n- 音を入れる\n===確かめたいこと===\nなし")
+        # 途中で切れた返事では、何も変えない
+        await read(good[:120])
+        self.assertIn("途中で切れた", plan.text())
+        self.assertIn("取り消され", (await self.press("take_ok", self.boss, channel=plan)).said)
+        await read(good)
+        self.assertEqual(self.asked[-1][0], "claude-opus-5-6")
+        self.assertIn("敵は3種類", self.asked[-1][2])
+        self.assertTrue((ws.root / "docs/引き継ぎ/docs_仕様.md").exists())   # 確かめるまで片付けない
+        self.assertNotIn("**確かめたいこと**", plan.text())
+        await self.press("take_ok", self.boss, channel=plan)
+        self.assertIn("魔法陣を育てて戦う", ws.read("docs/企画書.md"))
+        decided = ws.read("docs/決定事項.md")
+        self.assertEqual((decided.count("2Dで作る"), decided.count("敵は3種類")), (1, 1))
+        self.assertIn("保存の処理", ws.rules())
+        self.assertEqual([x["text"] for x in rooms.todos(self.store, self.c)], ["音を入れる"])
+        self.assertFalse(any("引き継ぎ" in k for k in ws.documents()))
+        self.assertIsNone(self.store.one("SELECT 1 FROM docs WHERE path LIKE '%引き継ぎ%'"))
+        self.assertIn("敵は3種類", ws.read("old/引き継ぎ/docs_仕様.md"))
+        self.assertNotIn("引き継ぎを資料にまとめる", labels())
+        self.assertIn("片付いています", (await self.press("take_plan", self.boss, channel=plan)).said)
+        # そのあとGitHubが変わっても、写しは戻さず、概要だけを合わせる
+        self.gh.base_sha, self.gh.papers = "b2", {"README.md": "# 剣\n\n新しい概要です。", "docs/仕様.md": "敵は4種類"}
+        await self.go_poll()
+        self.assertIn("新しい概要", ws.read("README.md"))
+        self.assertFalse(any("引き継ぎ" in k for k in ws.documents()))
+        self.assertIn("魔法陣を育てて戦う", ws.read("docs/企画書.md"))
 
     # ---- DiscordからGitHubを操作する ----
     async def test_issue_from_discord(self):

@@ -98,11 +98,18 @@ async def tell(bot, row, text: str, view=None, ping=False) -> None:
 # ---- Issueの登録と担当 ----
 def add_issue(store, category_id, data: dict, **values) -> None:
     logins = [a["login"] for a in data.get("assignees") or []]
+    mark_bug(store, category_id, data)
     values = {"category_id": category_id, "number": data["number"], "title": data["title"], "url": data["html_url"],
               "state": data["state"], "active_at": now(), "release": (data.get("milestone") or {}).get("title"),
               "assignee_login": logins[0] if logins else None, "assignee_id": store.user_of(logins[0]) if logins else None,
               "status": DONE if data["state"] == "closed" else WORKING if logins else OPEN, **values}
     store.run(f"INSERT OR IGNORE INTO issues({', '.join(values)}) VALUES({', '.join('?' * len(values))})", *values.values())
+
+
+def mark_bug(store, category_id, data: dict) -> None:
+    """GitHubの bug ラベルを覚えておく。"""
+    names = [x["name"] if isinstance(x, dict) else x for x in data.get("labels") or []]
+    store.run("INSERT OR IGNORE INTO bugs VALUES(?,?)" if "bug" in names else "DELETE FROM bugs WHERE category_id=? AND number=?", category_id, data["number"])
 
 
 async def card(bot, row, role: str = "") -> None:
@@ -349,6 +356,7 @@ async def on_issue(bot, c, data, quiet, by_pr=False) -> None:
             row = store.issue(c, n)
             await feed(bot, c, f"📌 新しいIssue {link(row)}", buttons(Act("claim", c, n, "自分がやる", GREEN), Act("issue_open", c, n, "見る・直す")))
         return
+    mark_bug(store, c, data)
     store.set_issue(c, n, title=data["title"], release=(data.get("milestone") or {}).get("title"))
     logins = [a["login"] for a in data["assignees"]]
     if row["assignee_login"] and not logins:

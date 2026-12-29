@@ -64,7 +64,8 @@ async def sink(bot, category_id) -> None:
 def plan_panel(bot, category_id):
     return ([("決まったことを残す", "decide", GREEN), ("投票で決める", "poll_new", BLUE), ("人を追加", "invite", discord.ButtonStyle.secondary),
              ("資料を更新", "docs_new", discord.ButtonStyle.secondary),
-             ("この企画の設定", "settings", discord.ButtonStyle.secondary)],
+             ("この企画の設定", "settings", discord.ButtonStyle.secondary),
+             *([("引き継ぎを資料にまとめる", "take_plan", GREEN)] if bot.cfg.ai and any((bot.space(category_id).root / "docs/引き継ぎ").glob("*.md")) else [])],
             f"{bot.user.mention} と呼びかけると、Claudeも参加します。" if bot.cfg.ai else "")
 
 

@@ -157,7 +157,7 @@ def card(bot, row) -> dict:
     while len(embed) > 5500:   # 全体で6000文字まで
         embed.remove_field(len(embed.fields) - 1)
     if done:
-        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0), *([Act("take_plan", c, t, "Claudeに企画書をまとめてもらう", row=0)] if bot.cfg.ai else [])] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
+        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0), *([Act("take_plan", c, t, "引き継ぎを資料にまとめる", GREEN, 0)] if bot.cfg.ai and store.meta(f"take_done:{c}") != "1" else [])] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
     elif kind == "meet":
         items = [Act("rsvp_yes", c, t, "出る", GREEN, 0), Act("rsvp_late", c, t, "遅れる", row=0), Act("rsvp_no", c, t, "出られない", row=0),
                  Act("room_report", c, t, "進捗を書く", BLUE, 1), Act("room_topic", c, t, "話したいことを足す", row=1),

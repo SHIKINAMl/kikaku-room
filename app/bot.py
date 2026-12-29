@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, takeover, topics, tracker, upkeep, voice
+from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, state, takeover, topics, tracker, upkeep, voice
 from . import config as config_module
 from . import hub  # noqa: F401 （読み込むと、ボタンの処理が登録される）
 from . import talk as talk_module
@@ -129,21 +129,21 @@ class Bot(discord.Client):
         return p
 
     # ---- AI ----
-    def budget(self, category_id) -> float:
+    def budget(self, category_id, once: float | None = None) -> float:
         if not self.cfg.ai:
             raise Refuse("ClaudeのAPIキーがまだ設定されていないため、この機能は使えません。")
-        left = min(self.settings.number(category_id, "turn_limit"),
+        left = min(once or self.settings.number(category_id, "turn_limit"),
                    self.settings.number(category_id, "monthly_limit") - self.store.used(category_id),
                    self.settings.number(COMMON, "total_limit") - self.store.used_total())
         if left <= 0:
             raise Refuse("今月の費用の上限（この企画または全体）に達しています。")
         return left
 
-    async def ask(self, category_id, system: str, material: str, deep: bool = False) -> str:
-        """1回だけの問い合わせ。費用を記録して返事を返す。"""
+    async def ask(self, category_id, system: str, material: str, deep: bool = False, *, model: str = "", once: float | None = None) -> str:
+        """1回だけの問い合わせ。費用を記録して返事を返す。model は設定の名前、once は1回の上限（ドル）。"""
         rules = self.common.rules.strip()
-        text, cost = await ai.ask(self.settings.get(category_id, "model_deep" if deep else "model_light"),
-                                  system + (f"\n\n共通のルール:\n{rules}" if rules else ""), material, self.budget(category_id))
+        text, cost = await ai.ask(self.settings.get(category_id, model or ("model_deep" if deep else "model_light")),
+                                  system + (f"\n\n共通のルール:\n{rules}" if rules else ""), material, self.budget(category_id, once))
         self.store.add_usage(category_id, cost)
         if not text:
             raise ai.AIError("Claudeの返事が空でした。もう一度試してください。")
@@ -301,8 +301,9 @@ class Bot(discord.Client):
             c = p["category_id"]
             if create and p["confirmed"]:
                 await attempt(f"{p['name']}のチャンネル", self.open_channels(guild, c))
-                continue
             await self.dress_forums(c)
+            if room := self.store.one("SELECT thread_id FROM rooms WHERE category_id=? AND kind='take'", c):
+                await attempt(f"{p['name']}の引き継ぎ", rooms.refresh(self, room["thread_id"]))
             for key in ("plan", "progress", "meet", "test"):
                 await attempt(f"{p['name']}の{desk.PLACES[key][0]}", desk.put(self, c, key, move=True))
         return bad
@@ -407,7 +408,7 @@ class Bot(discord.Client):
         jobs = [("運用", upkeep.tick, count), ("掲示板", plaza.tick), ("共通の案内", desk.sink, 0), ("文字起こし", voice.tick)]
         for p in self.store.projects():
             if not p["archived"]:
-                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("案内", desk.sink), ("朝の連絡", upkeep.morning))]
+                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("案内", desk.sink), ("今の状況", state.tick), ("朝の連絡", upkeep.morning))]
         for name, func, *args in jobs:
             try:
                 await func(self, *args)
