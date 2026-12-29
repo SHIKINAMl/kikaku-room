@@ -1,7 +1,7 @@
 """チャンネルに固定する案内とボタン。コマンドを覚えなくても、その場所でできることが分かるようにする。"""
 import discord
 
-from . import assets, tracker, when
+from . import tracker, when
 from .store import now
 from .text import cut
 from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, buttons, field, on, pick_one, say
@@ -56,8 +56,15 @@ async def sink(bot, category_id) -> None:
     for row in bot.store.all("SELECT * FROM places WHERE category_id=? AND panel_msg IS NOT NULL", category_id):
         channel = channel_of(bot, category_id, row["key"]) if row["key"] in PLACES else None
         last = channel.last_message_id if channel else None
-        if last and last != row["panel_msg"] and discord.utils.snowflake_time(last).timestamp() < now() - 600:
+        if last and last != row["panel_msg"] and discord.utils.snowflake_time(last).timestamp() < now() - 180:
             await put(bot, category_id, row["key"], move=True)
+
+
+def coming(bot, category_id) -> list[str]:
+    """流れて見えなくなりやすい、受付中の投票と次の会議。"""
+    from . import stick
+    meet = bot.store.one("SELECT * FROM rooms WHERE category_id=? AND kind='meet' AND status='open' AND at>? ORDER BY at", category_id, now() - 3600)
+    return stick.open_polls(bot, category_id) + ([f"📋 次の会議: {when.show(meet['at'])} <#{meet['thread_id']}>"] if meet else [])
 
 
 @place("plan", "💬 企画の相談", "ふだんの相談は、ここにそのまま書いてください。")
@@ -66,7 +73,7 @@ def plan_panel(bot, category_id):
              ("資料を更新", "docs_new", discord.ButtonStyle.secondary),
              ("この企画の設定", "settings", discord.ButtonStyle.secondary),
              *([("引き継ぎを資料にまとめる", "take_plan", GREEN)] if bot.cfg.ai and any((bot.space(category_id).root / "docs/引き継ぎ").glob("*.md")) else [])],
-            f"{bot.user.mention} と呼びかけると、Claudeも参加します。" if bot.cfg.ai else "")
+            "\n".join([*([f"{bot.user.mention} と呼びかけると、Claudeも参加します。"] if bot.cfg.ai else []), *coming(bot, category_id)]))
 
 
 @place("progress", "📊 進み具合", "作業の状況が自動で流れます。")
@@ -142,6 +149,7 @@ async def report(bot, i, category_id, _):
 @on("asset_check")
 async def asset_check(bot, i, category_id, _):
     bot.need_member(i.user, category_id)
+    from . import assets   # 互いに使うため、ここで読み込む
     found = assets.problems(bot.store, category_id)
     await say(i, cut("🎨 **確かめてほしい素材**\n" + "\n".join(f"- {x}" for x in found), 1900) if found else "🎨 漏れは見つかりませんでした。")
 

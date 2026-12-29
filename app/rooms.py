@@ -157,7 +157,9 @@ def card(bot, row) -> dict:
     while len(embed) > 5500:   # 全体で6000文字まで
         embed.remove_field(len(embed.fields) - 1)
     if done:
-        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0), *([Act("take_plan", c, t, "引き継ぎを資料にまとめる", GREEN, 0)] if bot.cfg.ai and store.meta(f"take_done:{c}") != "1" else [])] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
+        left = [n for n in notes(store, t, "todo") if not n["done"]] and store.project(c)["repo"]
+        found = notes(store, t, "bug", "bad") and store.project(c)["repo"]
+        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0)] * bool(left) + [*([Act("take_plan", c, t, "引き継ぎを資料にまとめる", GREEN, 0)] if bot.cfg.ai and store.meta(f"take_done:{c}") != "1" else [])] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] * bool(left) if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)] * bool(found)
     elif kind == "meet":
         items = [Act("rsvp_yes", c, t, "出る", GREEN, 0), Act("rsvp_late", c, t, "遅れる", row=0), Act("rsvp_no", c, t, "出られない", row=0),
                  Act("room_report", c, t, "進捗を書く", BLUE, 1), Act("room_topic", c, t, "話したいことを足す", row=1),
@@ -169,7 +171,7 @@ def card(bot, row) -> dict:
         items = [Act("take_say", c, t, "今の状況を書く", GREEN, 0), Act("room_end", c, t, "引き継ぎを終える", BLUE, 0)]
     else:
         items = [Act("retro_say", c, t, "書く", GREEN, 0), Act("room_end", c, t, "まとめて終える", BLUE, 0)]
-    return {"embed": embed, "view": buttons(*items)}
+    return {"embed": embed, "view": buttons(*items) if items else None}
 
 
 async def refresh(bot, thread_id) -> None:
@@ -179,6 +181,17 @@ async def refresh(bot, thread_id) -> None:
             await thread.get_partial_message(row["card_id"]).edit(**card(bot, row), allowed_mentions=QUIET)
         except discord.NotFound:
             pass
+
+
+async def move_card(bot, thread, row) -> None:
+    """流れた案内を、一番下に出し直す。"""
+    message = await thread.send(**card(bot, row), allowed_mentions=QUIET, silent=True)
+    old = row["card_id"]
+    bot.store.update("rooms", {"thread_id": row["thread_id"]}, card_id=message.id)
+    try:
+        await thread.get_partial_message(old).delete()
+    except discord.NotFound:
+        pass
 
 
 def everyone(store, category_id, skip=()) -> list[int]:
@@ -215,6 +228,8 @@ async def create(bot, category_id, kind: str, title: str, at: int, host=None, li
             "test": f"{extra}\n遊んだら「感想を書く」を押してください。良かった点だけでも、短くても大丈夫です。".strip()}[kind]
     await thread.send(cut(text, 1900), allowed_mentions=PING if kind != "test" else QUIET, silent=tracker.quiet(bot, category_id))
     await desk.put(bot, category_id, "test" if kind == "test" else "meet", move=True)
+    if kind == "meet":
+        await desk.put(bot, category_id, "plan")
     return get(store, thread.id)
 
 
@@ -725,6 +740,13 @@ async def finish(bot, thread_id, draft: dict, user) -> None:
         name = re.sub(r"[^\w.-]+", "_", row["title"]).strip("_.")[:40] or "無題"
         await ws.write(f"docs/{KINDS[kind][2]}/{day}_{name}_{str(thread_id)[-4:]}.md", document(store, row, draft), f"{KINDS[kind][1]}: {row['title']}")
     await refresh(bot, thread_id)
+    if meet := bot.get_channel(store.place(c, "meet")):   # 話し終わった議題の提案から、ボタンを外す
+        for n in notes(store, thread_id, "topic"):
+            if n["message_id"]:
+                try:
+                    await meet.get_partial_message(n["message_id"]).edit(view=None)
+                except discord.HTTPException:
+                    pass
     if thread := await tracker.open_channel(bot, thread_id):
         lines = [f"✅ **{KINDS[kind][1]}を終えました。** 記録は #資料 にあります。", *(f"📌 {x}" for x in draft["decision"]), *(f"📝 {x}" for x in draft["todo"])]
         await thread.send(cut("\n".join(lines), 1900), allowed_mentions=QUIET)
@@ -733,6 +755,7 @@ async def finish(bot, thread_id, draft: dict, user) -> None:
         await takeover.fill_plan(bot, c)
     if kind != "test":
         await desk.put(bot, c, "meet")
+        await desk.put(bot, c, "plan")
     await bot.sync_docs(c)
 
 

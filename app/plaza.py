@@ -122,6 +122,7 @@ async def idea_go(bot, i, _, message_id):
         ws = bot.space(category_id)
         await ws.write("docs/企画書.md", ws.read("docs/企画書.md") + f"\n## もとになったアイデア\n\n{row['text']}\n", "アイデアを企画書に入れる")
         await bot.sync_docs(category_id)
+        await tracker.clear(bot, i)
         if thread := await tracker.open_channel(bot, row["thread_id"]):
             await thread.send("🚀 このアイデアから、企画ができました。参加したい人は、ここに書いてください。")
     await ask_project(bot, i, made, cut(re.sub(r"\s+", " ", row["text"]), 30))

@@ -3,7 +3,7 @@ import json
 import logging
 import re
 
-from . import ai, desk, roles, rooms, tracker
+from . import ai, desk, roles, rooms, stick, tracker
 from .github import GitHubError
 from .store import now
 from .text import cut
@@ -266,8 +266,11 @@ async def read_all(bot, category_id, channel, user) -> None:
             if got := items(draft[k]):
                 lines.append(f"**{k}**（{note}）\n" + tracker.fit([f"・{cut(x, 120)}" for x in got], 380))
         lines.append("「この内容で資料にする」を押すと各資料に入り、引き継ぎの資料は #資料 から外れます。")
-        await channel.send(cut("\n".join(lines), 1950), file=text_file(draft["企画書"], "企画書の案.md"), allowed_mentions=PING, view=buttons(
+        if old := store.meta(f"take_msg:{category_id}"):   # 前の案のボタンを外す
+            await stick.strip(bot, dict(zip(("channel_id", "message_id"), map(int, old.split(":")))))
+        made = await channel.send(cut("\n".join(lines), 1950), file=text_file(draft["企画書"], "企画書の案.md"), allowed_mentions=PING, view=buttons(
             Act("take_ok", category_id, 0, "この内容で資料にする", GREEN), Act("take_plan", category_id, 0, "もう一度読んでもらう"), Act("take_no", category_id, 0, "やめる")))
+        store.meta(f"take_msg:{category_id}", f"{channel.id}:{made.id}")
 
 
 @on("take_ok")

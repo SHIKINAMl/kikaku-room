@@ -48,6 +48,7 @@ async def start(bot, category_id, channel, author, kind: str, question: str, opt
         Act("vote", poll_id, 0, "行ける日を選ぶ" if kind == "dates" else "投票する", GREEN), Act("poll_who", poll_id, 0, "だれが選んだか"),
         Act("poll_end", poll_id, 0, "締め切る")), allowed_mentions=QUIET)
     bot.store.update("polls", {"id": poll_id}, message_id=message.id)
+    await desk.put(bot, category_id, "plan", move=channel.id == bot.store.project(category_id)["plan_ch"])
 
 
 def days_of(text: str) -> int:
@@ -161,6 +162,7 @@ async def close(bot, row) -> None:
         note = "同じ票数です。まとめ役が選んでください。"
         items = [Act("poll_pick", row["id"], n, f"「{cut(options[n], 40)}」にする", BLUE) for n in best]
     await channel.get_partial_message(row["message_id"]).edit(embed=embed(store, row, note), view=buttons(*items) if items else None)
+    await desk.put(bot, c, "plan")
     # 元の投稿が流れていても気づけるように知らせる
     await channel.send(f"🗳️ 「{cut(row['question'], 100)}」の投票を締め切りました。" + ("" if len(best) != 1 else f"　**{discord.utils.escape_markdown(label(row, options[best[0]]))}** が{top}票で1位です。"),
                        allowed_mentions=QUIET)

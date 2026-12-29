@@ -145,7 +145,7 @@ async def issue_close(bot, i, category_id, number):
         async with bot.locks[category_id, "issue"]:
             await bot.github.edit_issue(bot.need_repo(category_id)["repo"], number, state="closed", state_reason=reason)
             bot.store.set_issue(category_id, number, state="closed", status=tracker.DONE, active_at=now())
-        await tracker.tell(bot, bot.store.issue(category_id, number), f"{text}（{i.user.display_name}）", buttons(Act("issue_reopen", category_id, number, "開き直す")))
+        await tracker.tell(bot, bot.store.issue(category_id, number), f"{text}（{i.user.display_name}）\n-# 開き直すときは、#進捗 の「Issueを見る・直す」で番号を探してください。")
         await tracker.board(bot, category_id)
         await i.edit_original_response(content="閉じました。")
     view = SafeView().button("終わったので閉じる", lambda i: close(i, "completed", "✅ 終わったので閉じました"), GREEN)

@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS away(user_id INTEGER PRIMARY KEY, name TEXT, until TE
 CREATE TABLE IF NOT EXISTS night(category_id INTEGER, user_id INTEGER, url TEXT, text TEXT);
 CREATE TABLE IF NOT EXISTS recs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, category_id INTEGER, thread_id INTEGER, voice_id INTEGER, message_id INTEGER, status TEXT DEFAULT 'consent', people TEXT DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS sticks(thread_id INTEGER PRIMARY KEY, category_id INTEGER, message_id INTEGER, sig TEXT);
+CREATE TABLE IF NOT EXISTS cards(message_id INTEGER PRIMARY KEY, category_id INTEGER, kind TEXT, number INTEGER, channel_id INTEGER);
 CREATE TABLE IF NOT EXISTS joins(user_id INTEGER PRIMARY KEY, name TEXT, status TEXT DEFAULT '承認待ち', note TEXT DEFAULT '', msg_id INTEGER);
 CREATE TABLE IF NOT EXISTS docs(
   category_id INTEGER, path TEXT, hash TEXT, head_msg INTEGER, thread_id INTEGER,

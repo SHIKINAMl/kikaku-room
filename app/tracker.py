@@ -56,7 +56,7 @@ def is_away(store, user_id) -> bool:
     return bool(user_id) and store.one("SELECT 1 FROM away WHERE user_id=? AND until>=?", user_id, str(datetime.now(JST).date())) is not None
 
 
-async def post(bot, category_id, channel, text: str, view, ping: bool) -> None:
+async def post(bot, category_id, channel, text: str, view, ping: bool):
     """静かな時間は、音を鳴らさずに出す。本人への連絡は、朝にもう一度まとめて知らせる。"""
     night = quiet(bot, category_id)
     message = await channel.send(text[:2000], allowed_mentions=PING if ping else QUIET, suppress_embeds=True, silent=night, **({"view": view} if view else {}))
@@ -64,12 +64,16 @@ async def post(bot, category_id, channel, text: str, view, ping: bool) -> None:
         line = cut(re.sub(r"<@!?\d+>|\*\*|\s+", " ", text.split("\n")[0]).strip(), 100)
         for user in dict.fromkeys(re.findall(r"<@(\d+)>", text[:2000])):
             bot.store.insert("night", category_id=category_id, user_id=int(user), url=message.jump_url, text=line)
+    return message
 
 
 async def feed(bot, category_id, text: str, view=None, ping=False) -> None:
     channel = bot.get_channel(bot.store.project(category_id)["progress_ch"] or 0)
     if channel:
-        await post(bot, category_id, channel, text, view, ping)
+        message = await post(bot, category_id, channel, text, view, ping)
+        if view:
+            from . import stick   # 互いに使うため、ここで読み込む
+            await stick.remember(bot, category_id, message, view)
 
 
 async def thread_of(bot, row):
@@ -88,9 +92,11 @@ async def open_channel(bot, channel_id):
 
 
 async def tell(bot, row, text: str, view=None, ping=False) -> None:
-    """元の話し合いのスレッドへ。なければ #進捗 へ。"""
+    """元の話し合いのスレッドへ。なければ #進捗 へ。スレッドでは、ボタンは一番下の1つにまとめる。"""
     if thread := await thread_of(bot, row):
-        await post(bot, row["category_id"], thread, text, view, ping)
+        from . import stick   # 互いに使うため、ここで読み込む
+        await post(bot, row["category_id"], thread, text, None, ping)
+        await stick.refresh(bot, thread.id, move=True)
     else:
         await feed(bot, row["category_id"], f"{link(row)}\n{text}", view, ping)
 
@@ -116,7 +122,7 @@ async def card(bot, row, role: str = "") -> None:
     c, n = row["category_id"], row["number"]
     p = bot.store.project(c)
     names = next((v for k, v in people(p["sheet"]).items() if role and (k in role or role in k)), [])
-    text = f"📌 **Issueになりました** {link(row)}\n触る場所: {'、'.join(areas_of(row['areas'])) or '未記入'}"
+    text = f"📌 **Issueになりました** {link(row)}"
     if names:
         text += f"\n担当の候補: {'、'.join(names)}（{role}）"
     view = buttons(Act("claim", c, n, "自分がやる", GREEN), Act("area", c, n, "触る場所を変える"),
@@ -248,8 +254,11 @@ async def keep(bot, i, category_id, number):
     row = need_issue(bot, i, category_id, number)
     if row["assignee_id"] != i.user.id:
         raise Refuse("担当の人だけが押せます。")
+    await i.response.defer(ephemeral=True)
     bot.store.set_issue(category_id, number, active_at=now(), nudged_at=None)
-    await i.response.edit_message(content=f"{i.message.content}\n▶️ 続けます"[:2000], view=None)
+    await tell(bot, bot.store.issue(category_id, number), f"▶️ {i.user.display_name} さんが続けます。")
+    await clear(bot, i)
+    await say(i, "分かりました。続けてください。")
 
 
 @on("area")
@@ -284,12 +293,14 @@ async def fixed(bot, i, category_id, number):
     row = need_issue(bot, i, category_id, number, open_only=False)
     if row["status"] != CHECK:
         raise Refuse("もう確認済みです。")
-    await i.response.defer()
+    await i.response.defer(ephemeral=True)
     if row["state"] == "open":
         await bot.github.edit_issue(bot.need_repo(category_id)["repo"], number, state="closed", state_reason="completed")
     bot.store.set_issue(category_id, number, state="closed", status=DONE)
-    await i.edit_original_response(content=f"{i.message.content}\n🎉 {i.user.display_name} さんが確認しました。完了です。"[:2000], view=None)
+    await tell(bot, bot.store.issue(category_id, number), f"🎉 {i.user.display_name} さんが確認しました。{link(row, 40)} は完了です。")
+    await clear(bot, i)
     await board(bot, category_id)
+    await say(i, "完了にしました。")
 
 
 @on("not_fixed")
@@ -299,17 +310,26 @@ async def not_fixed(bot, i, category_id, number):
         raise Refuse("もう確認済みです。")
 
     async def done(i, v):
-        await i.response.defer()
+        await i.response.defer(ephemeral=True)
         repo = bot.need_repo(category_id)["repo"]
         await bot.github.comment(repo, number, f"Discordでの確認: まだ解決していません。\n\n{v[0].strip()}")
         if row["state"] != "open":
             await bot.github.edit_issue(repo, number, state="open")
         bot.store.set_issue(category_id, number, state="open", active_at=now(), nudged_at=None,
                             status=WORKING if row["assignee_id"] or row["assignee_login"] else OPEN)
-        await i.edit_original_response(content=f"{i.message.content}\n🔁 まだ直っていません"[:2000], view=None)
+        await clear(bot, i)
         await tell(bot, bot.store.issue(category_id, number), f"🔁 {owner(bot.store, row)} **まだ直っていないようです**（{i.user.display_name}）\n{plain(v[0].strip())}", ping=True)
         await board(bot, category_id)
     await i.response.send_modal(Modal("まだ直っていない", [field("どうなりましたか？", long=True, limit=1000, hint="例: 2回目のジャンプでまだすり抜ける")], done))
+
+
+async def clear(bot, i) -> None:
+    """押し終わったボタンを外す。スレッドの一番下のものは、状態に合わせて書き直すので触らない。"""
+    if i.message and not bot.store.one("SELECT 1 FROM sticks WHERE message_id=?", i.message.id):
+        try:
+            await i.message.edit(view=None)
+        except discord.HTTPException:
+            pass
 
 
 @on("explain")
@@ -427,9 +447,9 @@ async def on_pull(bot, p, data, quiet) -> None:
         store.set_issue(c, number, status=REVIEW if state == "open" else WORKING, active_at=now(), nudged_at=None)
     if quiet:
         return
-    view = buttons(Act("pr_open", c, n, "見る・マージする" if state in ("open", "draft") else "見る"), Act("explain", c, n, "やさしく説明"))
+    view = buttons(Act("pr_open", c, n, "見る・マージする", GREEN), Act("explain", c, n, "やさしく説明"))
     if state == "merged":
-        await feed(bot, c, f"🟣 マージされました {link(pr)}（{who(store, author)}）", view)
+        await feed(bot, c, f"🟣 マージされました {link(pr)}（{who(store, author)}）", None)
         if row and row["status"] != DONE:
             await report_result(bot, row, pr, data.get("body") or "")
     elif state == "closed":
@@ -658,10 +678,12 @@ def fit(lines: list[str], limit: int = 900) -> str:
 
 
 async def board(bot, category_id) -> None:
+    from . import stick   # 互いに使うため、ここで読み込む
     p = bot.store.project(category_id)
     channel = bot.get_channel(p["progress_ch"] or 0)
     if not channel or not p["repo"]:
         return
+    await stick.tidy(bot, category_id)
     await status_file(bot, category_id)
     embed = board_embed(bot.store, p, bot.settings.get(category_id, "release_view"))
     digest_ = hashlib.sha256(json.dumps(embed.to_dict(), ensure_ascii=False).encode()).hexdigest()
