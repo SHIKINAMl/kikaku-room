@@ -118,7 +118,7 @@ Administration は、リポジトリの削除や設定の変更もできる**強
 ```bash
 cd ~
 sudo apt-get update && sudo apt-get install -y git
-git clone https://github.com/SHIKINAMl/kikaku-room
+git clone https://github.com/kikaku-room/kikaku-room
 cd kikaku-room
 ./install.sh
 ```
@@ -236,6 +236,15 @@ Discordで、上から順に試します。ふだんの操作は、各チャン�
 同じトークンのボットを、2台で同時に動かさないでください。
 
 ---
+
+## 途中の企画を引き継ぐ
+
+1. リポジトリが個人アカウントにあるなら、次のどちらかにする
+   - GitHubの Settings → Danger Zone → Transfer で、企画用のOrganizationに移す（おすすめ。古いURLは転送される）
+   - 移さずに、そのリポジトリだけを選んだ鍵をもう1つ作り、`room config` の「個人アカウントのリポジトリ用」に貼る（Administration は付けない）
+2. #掲示板 の「途中の企画を引き継ぐ」を押し、名前とリポジトリを入れて「引き継ぐ」
+3. できたスレッドで「今の状況を書く」か、文書（.md / .txt）を貼る
+4. 「引き継ぎを終える」→「この内容で残す」→「まとめてIssueにする」
 
 ## よく使うコマンド
 

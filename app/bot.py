@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, topics, tracker, upkeep, voice
+from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, takeover, topics, tracker, upkeep, voice
 from . import config as config_module
 from .agent import Setup, Turn
 from .common import Common
@@ -63,7 +63,7 @@ class Bot(discord.Client):
         self.tasks: set[asyncio.Task] = set()
         self.settings = Settings(store, cfg)
         self.common = Common(cfg.data_dir / "common")
-        self.github = GitHub(cfg.github_token)
+        self.github = GitHub(cfg.github_token, cfg.github_org, cfg.github_personal)
         self.patrol: asyncio.Task | None = None
         register(self)
         admin.register(self)
@@ -218,10 +218,10 @@ class Bot(discord.Client):
 
     async def push_docs(self, category_id):
         p = self.store.project(category_id)
-        if not p["repo"] or not p["push_docs"] or not self.cfg.github_token:
+        if not p["repo"] or not p["push_docs"] or not self.github.key(p["repo"]):
             return
         try:
-            await self.space(category_id).push(p["repo"], self.cfg.github_token)
+            await self.space(category_id).push(p["repo"], self.github.key(p["repo"]))
             self.store.run("DELETE FROM notices WHERE category_id=? AND key='push'", category_id)
         except GitError as e:
             log.error("文書をGitHubに送れません: %s", e)
@@ -686,11 +686,9 @@ def register(bot: Bot):
             if not bot.is_admin(user):   # 鍵で見られる、ほかのリポジトリの中身を出させないため
                 raise Refuse("GitHubとつなげるのは管理者だけです。")
         category_id = here(i, admin_only)
-        repo = re.sub(r"^https?://github\.com/", "", repo.strip()).removesuffix(".git").strip("/")
-        if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
-            raise Refuse("「持ち主/リポジトリ名」の形で書いてください。")
-        if not bot.cfg.github_token:
-            raise Refuse(".env の GITHUB_TOKEN が空です。README の「GitHubの鍵」を見て設定してください。")
+        repo = takeover.full_name(repo)
+        if not bot.github.key(repo):
+            raise Refuse("GitHubの鍵がありません。README の「GitHubの鍵」を見て、`room config` で設定してください。")
         await i.response.defer(ephemeral=True, thinking=True)
         data = await bot.github.repo(repo)
         try:

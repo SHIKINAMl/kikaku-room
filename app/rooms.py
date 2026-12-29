@@ -17,8 +17,9 @@ from .ui import BLUE, GREEN, PING, QUIET, Act, Modal, Refuse, SafeView, buttons,
 log = logging.getLogger(__name__)
 DAY = 86400
 GREY = discord.ButtonStyle.secondary
-KINDS = {"meet": ("📋", "会議", "議事録"), "retro": ("🔍", "ふりかえり", "ふりかえり"), "test": ("🎮", "テストプレイ", "テストプレイ")}
-PARTS = {"decision": "決まったこと", "todo": "宿題", "good": "良かったこと", "bad": "困ったこと", "try": "次に試すこと", "bug": "不具合"}
+KINDS = {"meet": ("📋", "会議", "議事録"), "retro": ("🔍", "ふりかえり", "ふりかえり"), "test": ("🎮", "テストプレイ", "テストプレイ"),
+         "take": ("📦", "引き継ぎ", "引き継ぎ")}
+PARTS = {"state": "今の状況", "care": "気をつけること", "decision": "決まったこと", "todo": "宿題", "good": "良かったこと", "bad": "困ったこと", "try": "次に試すこと", "bug": "不具合"}
 MARKS = {"📌": "decision", "📝": "todo"}
 
 MINUTES = """会議のメモと文字起こしから、議事録の材料を日本語で作ります。
@@ -146,6 +147,8 @@ def card(bot, row) -> dict:
     elif kind == "test":
         stars = [int(n["text"]) for n in notes(store, t, "star")]
         embed.description = (row["link"] or "") + (f"\n⭐ {sum(stars) / len(stars):.1f} / 5（{len(stars)}人）" if stars else "")
+    elif kind == "take":
+        embed.description = "これまでのことを、ここに集めます。\n1. 「今の状況を書く」か、文書（.md / .txt）をこのスレッドに貼る\n2. 「引き継ぎを終える」で内容を確かめて残す\n3. 残っている作業を、まとめてIssueにする"
     else:
         embed.description = "気軽に書いてください。だれかを責めるのではなく、次を良くするための場です。"
     for part, title in PARTS.items():
@@ -154,7 +157,7 @@ def card(bot, row) -> dict:
     while len(embed) > 5500:   # 全体で6000文字まで
         embed.remove_field(len(embed.fields) - 1)
     if done:
-        items = [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
+        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0)] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
     elif kind == "meet":
         items = [Act("rsvp_yes", c, t, "出る", GREEN, 0), Act("rsvp_late", c, t, "遅れる", row=0), Act("rsvp_no", c, t, "出られない", row=0),
                  Act("room_report", c, t, "進捗を書く", BLUE, 1), Act("room_topic", c, t, "話したいことを足す", row=1),
@@ -162,6 +165,8 @@ def card(bot, row) -> dict:
                  Act("room_end", c, t, "会議を終える", BLUE, 2)] + ([Act("rec_new", c, t, "録音する", row=1)] if bot.cfg.voice_dir else [])
     elif kind == "test":
         items = [Act("test_say", c, t, "感想を書く", GREEN, 0), Act("note_issue", c, t, "Issueにする", BLUE, 0), Act("room_end", c, t, "まとめて終える", row=0)]
+    elif kind == "take":
+        items = [Act("take_say", c, t, "今の状況を書く", GREEN, 0), Act("room_end", c, t, "引き継ぎを終える", BLUE, 0)]
     else:
         items = [Act("retro_say", c, t, "書く", GREEN, 0), Act("room_end", c, t, "まとめて終える", BLUE, 0)]
     return {"embed": embed, "view": buttons(*items)}
@@ -206,6 +211,7 @@ async def create(bot, category_id, kind: str, title: str, at: int, host=None, li
     urgent = "🚨 **臨時会議です。**" + ("今から始めます。" if at <= now() + 60 else "") + "\n" if special is not None else ""
     text = {"meet": f"{call}\n{urgent}出欠と、できれば進捗をお願いします。\n会議中は、ここに書いたことがメモになります。`決定：…` `宿題：内容 / 担当 / 期限` と書くか、投稿に 📌（決定）📝（宿題）を付けると記録します。",
             "retro": f"{call}\n「書く」から、良かったこと、困ったこと、次に試すことを書いてください。",
+            "take": extra or "前から参加している人にも、書いてもらってください。",
             "test": f"{extra}\n遊んだら「感想を書く」を押してください。良かった点だけでも、短くても大丈夫です。".strip()}[kind]
     await thread.send(cut(text, 1900), allowed_mentions=PING if kind != "test" else QUIET, silent=tracker.quiet(bot, category_id))
     await desk.put(bot, category_id, "test" if kind == "test" else "meet", move=True)
@@ -519,6 +525,9 @@ async def posted(bot, message, row) -> None:
     if row["kind"] == "test":
         return
     c, t, store, got = row["category_id"], row["thread_id"], bot.store, False
+    if row["kind"] == "take" and row["status"] == "open":
+        from . import takeover   # 互いに使うため、ここで読み込む
+        got = await takeover.files(bot, message, row)
     for n, line in enumerate(message.clean_content.splitlines()):
         found = re.match(r"\s*(決定|宿題)\s*[:：]\s*(.+)", line)
         if not found:
@@ -653,7 +662,7 @@ async def show_draft(bot, i, row, draft, note="", edit=False) -> None:
     kind = row["kind"]
     parts = [note, draft["summary"], *(f"**{t}**\n" + "\n".join(f"・{x}" for x in draft[k]) for k, t in (("decision", "📌 決まったこと"), ("todo", "📝 宿題"), ("open", "❔ 結論が出なかったこと")) if draft[k])]
     text = cut("\n\n".join(x for x in parts if x) or {"meet": "メモがありません。このまま終えると、出欠だけが残ります。", "test": "集まった感想を、#資料 にまとめます。",
-                                                     "retro": "書かれたことを、#資料 にまとめます。"}[kind], 1900)
+                                                     "retro": "書かれたことを、#資料 にまとめます。", "take": "書かれたことを、#資料 にまとめます。"}[kind], 1900)
     view = SafeView(1800)
 
     async def save(i):
@@ -738,8 +747,8 @@ def document(store, row, draft) -> str:
     else:
         stars = [int(n["text"]) for n in notes(store, t, "star")]
         lines += [f"- おすすめ度: {sum(stars) / len(stars):.1f} / 5（{len(stars)}人）"] if stars else []
-        parts = [("まとめ", [draft["summary"]] if draft["summary"] else []), *((PARTS[k], [f"- {n['text']}" for n in notes(store, t, k)]) for k in ("good", "bad", "bug", "try")),
-                 ("決まったこと", [f"- {x}" for x in draft["decision"]]), ("宿題", [f"- {x}" for x in draft["todo"]] if row["kind"] == "retro" else [])]
+        parts = [("まとめ", [draft["summary"]] if draft["summary"] else []), *((PARTS[k], [f"- {n['text']}" for n in notes(store, t, k)]) for k in ("state", "care", "good", "bad", "bug", "try")),
+                 ("決まったこと", [f"- {x}" for x in draft["decision"]]), ("宿題", [f"- {x}" for x in draft["todo"]] if row["kind"] != "test" else [])]
     for title, body in parts:
         if body:
             lines += ["", f"## {title}", "", *body]
@@ -788,6 +797,38 @@ async def to_issue(bot, i, category_id, thread_id, rows, kind=None) -> None:
 @on("todo_issue")
 async def todo_issue(bot, i, category_id, thread_id):
     await to_issue(bot, i, category_id, thread_id, [n for n in notes(bot.store, thread_id, "todo") if not n["done"]])
+
+
+@on("todo_issues")
+async def todo_issues(bot, i, category_id, thread_id):
+    """残っている作業を、選んだぶんだけ一度に登録する。"""
+    bot.need_member(i.user, category_id)
+    p = bot.need_repo(category_id)
+    rows = {str(n["id"]): n for n in notes(bot.store, thread_id, "todo") if not n["done"]}
+    if not rows:
+        raise Refuse("残っている作業はありません。")
+
+    async def chosen(i, values):
+        async def go(i):
+            await i.response.edit_message(content="登録しています…", view=None)
+            made = []
+            for v in values:
+                n = rows[v]
+                if not bot.store.run("UPDATE notes SET done=1 WHERE id=? AND done=0", n["id"]).rowcount:
+                    continue   # ほかの人が先に登録した
+                near = topics.similar(bot.store, category_id, cut(n["text"], 100))
+                try:
+                    row = await topics.register(bot, category_id, thread_id, {
+                        "title": cut(n["text"], 100), "body": topics.body_of({"what": n["text"], "why": "途中から引き継いだ作業"}), "kind": "task", "areas": [], "role": "", "release": None}, i.user)
+                except GitHubError:
+                    bot.store.run("UPDATE notes SET done=0 WHERE id=?", n["id"])
+                    raise
+                made.append(tracker.link(row, 50) + (f"　⚠️ 似たもの: #{near[0]['number']}" if near else ""))
+            await refresh(bot, thread_id)
+            await say(i, cut(f"{len(made)}件を登録しました。\n" + "\n".join(f"- {x}" for x in made), 1900))
+        await i.response.edit_message(content=cut(f"次の{len(values)}件をIssueにします。" + ("\n🌐 公開リポジトリなので、登録すると誰でも見られます。" if p["public"] else "") + "\n"
+                                                  + "\n".join(f"- {cut(rows[v]['text'], 100)}" for v in values), 1900), view=SafeView().button("登録する", go, GREEN))
+    await say(i, "Issueにするものを選んでください（一度に25件まで）。", view=pick_one("いくつでも選べます", {k: todo_line(n) for k, n in rows.items()}, chosen, many=True))
 
 
 @on("note_issue")

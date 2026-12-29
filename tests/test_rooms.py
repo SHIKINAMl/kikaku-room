@@ -221,6 +221,59 @@ class RoomsTest(Base):
         self.assertEqual(len(rooms.notes(self.store, 0, "topic", category_id=self.c)), 2)
         self.assertIn("もうありません", (await self.press("suggest_add", self.taro, note, box)).said)
 
+    async def test_take_over_a_running_project(self):
+        old = self.gh.new_issue("前からある作業")
+        self.gh.new_issue("担当がいる作業")["assignees"] = [{"login": "someone"}]
+        self.gh.papers = {"README.md": "# 遊び方", "docs/企画書.md": "剣と魔法", "node_modules/x/README.md": "x", "LICENSE.md": "MIT", "src/note.md": "x"}
+        self.assertIn("管理者だけ", (await self.hit("take_new", self.taro)).said)
+        i = await self.hit("take_new", self.boss)
+        self.assertIn("形か", (await i.fill("ゲーム", "リポジトリ")).said)
+        i = await i.fill("ゲーム", "https://github.com/me/game")
+        for x in ("Issue: 2件", "`README.md`、`docs/企画書.md`"):
+            self.assertIn(x, i.said)
+        self.assertNotIn("LICENSE", i.said)
+        self.assertEqual(self.store.projects(), [])   # 確かめるまで作らない
+        self.assertIn("引き継ぎました", (await i.click("引き継ぐ")).said)
+        self.c = self.store.projects()[0]["category_id"]
+        self.assertEqual((self.p()["repo"], self.p()["confirmed"], self.p()["lead_id"]), ("me/game", 1, self.boss.id))
+        ws = self.bot.space(self.c)
+        self.assertIn("剣と魔法", ws.read("docs/引き継ぎ/docs_企画書.md"))
+        self.assertIn("つながっています", (await (await self.hit("take_new", self.boss)).fill("二つ目", "me/game")).said)
+        # 前からあるIssueの担当になる
+        await self.cmd("invite", self.boss, self.ch("plan_ch"), self.taro)
+        i = await self.press("issue_pick", self.taro, channel=self.ch("progress_ch"))
+        self.assertEqual([o.value for o in i.view.children[0].options], [str(old["number"])])
+        await (await self.pick(i, str(old["number"]))).fill("src")
+        self.assertEqual(self.issue(old["number"])["assignee_id"], self.taro.id)
+        # 状況をまとめる。書いても、文書を貼ってもよい
+        t = self.thread()
+        await (await self.press("take_say", self.taro, t.id, t)).fill("1面まで動く", "2Dで作る", "音を入れる / 太郎", "保存は壊れやすい")
+        paper = "# 引き継ぎ\n- 無関係\n## 決まっていること\n- 2Dで作る\n- 日本語だけ\n## 残っていること\n- [ ] 敵を増やす\n- [x] 終わった作業\n"
+        await self.write(t, self.boss, "", File("メモ 1.md", paper.encode()))
+        self.assertIn("決まったこと 1件、宿題 1件", t.text())
+        self.assertIn("日本語だけ", ws.read("docs/引き継ぎ/メモ_1.md"))
+        await (await self.press("room_end", self.taro, t.id, t)).click("この内容で残す")
+        self.assertEqual(ws.read("docs/決定事項.md").count("2Dで作る"), 1)
+        doc = next(v for k, v in ws.documents().items() if "引き継ぎ/20" in k)
+        for x in ("1面まで動く", "保存は壊れやすい", "敵を増やす"):
+            self.assertIn(x, doc)
+        # まとめてIssueにする
+        left = rooms.todos(self.store, self.c)
+        self.assertEqual([x["text"] for x in left], ["音を入れる", "敵を増やす"])
+        i = await self.pick(await self.press("todo_issues", self.taro, t.id, t), *[str(x["id"]) for x in left])
+        self.assertIn("2件を登録", (await i.click("登録する")).said)
+        self.assertIn("2件", i.said)
+        self.assertEqual({"音を入れる", "敵を増やす"} - {x["title"] for x in self.gh.items.values()}, set())
+        self.assertIn("残っている作業はありません", (await self.press("todo_issues", self.taro, t.id, t)).said)
+
+    async def test_take_over_without_repo(self):
+        i = await (await self.hit("take_new", self.boss)).fill("紙のゲーム", "")
+        await i.click("引き継ぐ")
+        self.c = self.store.projects()[0]["category_id"]
+        self.assertIsNone(self.p()["repo"])
+        self.assertEqual(self.room()["kind"], "take")
+        self.assertTrue(self.place("meet"))
+
     async def test_meeting_without_ai(self):
         await self.start(link=False)
         self.bot.cfg = dataclasses.replace(self.bot.cfg, ai=False)

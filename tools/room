@@ -42,7 +42,7 @@ shape_of() {
   case "$1" in
     DISCORD_TOKEN) echo '^[A-Za-z0-9_-]{18,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$' ;;
     ANTHROPIC_API_KEY) echo '^sk-ant-[A-Za-z0-9_-]{20,}$' ;;
-    GITHUB_TOKEN) echo '^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$' ;;
+    GITHUB_TOKEN|GITHUB_TOKEN_PERSONAL) echo '^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$' ;;
     *) echo '^https://[!-~]+$' ;;
   esac
 }
@@ -84,6 +84,7 @@ cmd_config() {
   read -rp "企画のリポジトリを作るOrganizationの名前（使わないならEnter${org:+。今は $org}）: " value
   value=$(printf '%s' "$value" | tr -d '[:space:]')
   if [ -n "$value" ]; then set_value GITHUB_ORG "$value"; fi
+  ask_value GITHUB_TOKEN_PERSONAL "個人アカウントのリポジトリ用のGitHubの鍵（使わないならEnter）"
   ask_value HEARTBEAT_URL "止まったことを知らせるサービスのURL（使わないならEnter）"
   echo "✅ .env に保存しました。"
 }

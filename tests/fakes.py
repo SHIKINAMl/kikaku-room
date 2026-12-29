@@ -219,7 +219,7 @@ class FakeGitHub:
     def __init__(self):
         self.items, self.prs, self.notes, self.tree, self.files = {}, {}, [], {}, None
         self.goals, self.made, self.repo_error, self.renamed = {}, [], None, None
-        self.published = []
+        self.published, self.papers = [], {}
         self.private, self.count, self.ci_result = True, itertools.count(1), "success"
 
     def new_issue(self, title, body="", labels=(), milestone=None):
@@ -288,6 +288,11 @@ class FakeGitHub:
 
     async def close_milestone(self, repo, number): self.goals[number]["state"] = "closed"
     async def pulls(self, repo): return list(reversed(self.prs.values()))
+    def key(self, repo): return self.token
+
+    async def texts(self, repo, base, wanted, limit=8, most=40000):
+        return {p: t for p, t in self.papers.items() if wanted(p) is not None}
+
     async def releases(self, repo): return self.published
     async def release_file(self, repo, asset_id): return b"game"
     async def pull(self, repo, n): return self.prs[n]

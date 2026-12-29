@@ -33,7 +33,8 @@ def board_panel(bot, _):
     lines = ["**⏳ 応募や展示会の締め切り**", *(f"・{when.show_day(r['day'])}　**{r['name']}**　{r['note']}" for r in rows)] if rows else []
     lines += ["**🌴 お休み中**", *(f"・{a['name']}（{when.show_day(a['until']).split('　')[0]}まで）" for a in away)] if away else []
     return ([("自分の予定", "mine", BLUE), ("手伝いを募集する", "ad_new", GREEN), ("締め切りを足す", "dl_new", GREY), ("締め切りを片付ける", "dl_end", GREY),
-             ("休みを知らせる", "away", GREY), ("GitHubの名前を登録", "login", GREY), ("新しい企画を作る", "project_new", GREY)], cut("\n".join(lines), 3000))
+             ("休みを知らせる", "away", GREY), ("GitHubの名前を登録", "login", GREY), ("新しい企画を作る", "project_new", GREY),
+             ("途中の企画を引き継ぐ", "take_new", GREY)], cut("\n".join(lines), 3000))
 
 
 def need_common(bot, i) -> None:

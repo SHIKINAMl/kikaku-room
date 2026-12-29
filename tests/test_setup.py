@@ -61,6 +61,14 @@ class SetupTest(unittest.IsolatedAsyncioTestCase):
                     dict(guilds=one, claude=401), dict(guilds=one, token=401), dict(guilds=one, github=401)):
             self.assertFalse(all(ok for ok, _ in await self.results(**bad)))
 
+    def test_key_by_owner(self):
+        """Organizationの外のリポジトリには、個人用の鍵だけを使う。"""
+        both = github.GitHub("ORG", "team", "ME")
+        self.assertEqual([both.key(x) for x in ("team/a", "Team/a", "me/a")], ["ORG", "ORG", "ME"])
+        self.assertEqual(github.GitHub("ORG", "team").key("me/a"), "ORG")
+        self.assertEqual(github.GitHub("", "", "ME").key("me/a"), "ME")
+        self.assertEqual(github.GitHub("ORG", "", "ME").key("x/a"), "ORG")
+
     async def test_first_server_is_used(self):
         import types
         bot = Bot(cfg(), Store(":memory:"))

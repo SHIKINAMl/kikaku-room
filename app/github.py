@@ -45,17 +45,23 @@ def branch_issue(name: str) -> int | None:
 
 
 class GitHub:
-    def __init__(self, token: str):
-        self.token = token
+    def __init__(self, token: str, org: str = "", personal: str = ""):
+        self.token, self.org, self.personal = token, org, personal
         self.session: aiohttp.ClientSession | None = None
         self.cache: dict[str, tuple[str, object]] = {}
 
+    def key(self, repo: str) -> str:
+        """「持ち主/名前」に合う鍵。Organizationの外には、個人用の鍵を使う。"""
+        outside = repo.split("/")[0].lower() != self.org.lower()
+        return self.personal if self.personal and (not self.token or self.org and outside) else self.token
+
     async def request(self, method: str, path: str, *, params=None, body=None, raw: bool = False):
-        if not self.token:
+        token = self.key(path.removeprefix("/repos/")) if path.startswith("/repos/") else self.token
+        if not token:
             raise GitHubError(401)
         if not self.session:
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
-        headers = {"Authorization": f"Bearer {self.token}", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "kikaku-room",
+        headers = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "kikaku-room",
                    "Accept": "application/vnd.github.diff" if raw else "application/vnd.github+json"}
         key = f"{path}?{sorted((params or {}).items())}"
         # 前回から変わっていなければ、GitHubの回数制限を使わずに済む
@@ -90,6 +96,16 @@ class GitHub:
     # リポジトリ
     async def repo(self, repo):
         return await self.request("GET", f"/repos/{repo}")
+
+    async def texts(self, repo, base, wanted, limit=8, most=40000) -> dict[str, str]:
+        """文書を読む。wanted(パス) が並び順（小さいほど先）を返したものだけ。"""
+        tree = (await self.request("GET", f"/repos/{repo}/git/trees/{quote(base, safe='')}", params={"recursive": "1"}))["tree"]
+        found = sorted((order, x["path"], x["sha"]) for x in tree if x["type"] == "blob" and x.get("size", 0) <= most and (order := wanted(x["path"])) is not None)
+        out = {}
+        for _, path, sha in found[:limit]:
+            blob = await self.request("GET", f"/repos/{repo}/git/blobs/{sha}")
+            out[path] = base64.b64decode(blob["content"]).decode("utf-8", errors="replace")
+        return out
 
     async def branch(self, repo, name):
         return await self.request("GET", f"/repos/{repo}/branches/{quote(name, safe='')}")
@@ -179,7 +195,7 @@ class GitHub:
 
     async def release_file(self, repo, asset_id) -> bytes:
         """リリースに付いているファイルを受け取る。"""
-        headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/octet-stream", "User-Agent": "kikaku-room"}
+        headers = {"Authorization": f"Bearer {self.key(repo)}", "Accept": "application/octet-stream", "User-Agent": "kikaku-room"}
         try:
             async with self.session.get(f"{API}/repos/{repo}/releases/assets/{asset_id}", headers=headers, timeout=aiohttp.ClientTimeout(total=300)) as r:
                 if r.status != 200:
@@ -225,7 +241,7 @@ class GitHub:
     async def lfs_upload(self, repo, data: bytes) -> str:
         """LFSの保管場所に送り、代わりにリポジトリへ置く目印を返す。"""
         oid = hashlib.sha256(data).hexdigest()
-        auth = {"Authorization": "Basic " + base64.b64encode(f"x-access-token:{self.token}".encode()).decode()}
+        auth = {"Authorization": "Basic " + base64.b64encode(f"x-access-token:{self.key(repo)}".encode()).decode()}
         kind = {"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"}
         slow = aiohttp.ClientTimeout(total=600)
         try:

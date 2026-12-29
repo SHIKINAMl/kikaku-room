@@ -65,7 +65,7 @@ def plan_panel(bot, category_id):
 @place("progress", "📊 進み具合", "作業の状況が自動で流れます。")
 def progress_panel(bot, category_id):
     grey = discord.ButtonStyle.secondary
-    items = [("自分の予定", "mine", BLUE), ("公開予定を足す・直す", "rel_add", grey), ("公開を終える", "rel_end", grey),
+    items = [("自分の予定", "mine", BLUE), ("作業を選んで担当する", "issue_pick", GREEN), ("公開予定を足す・直す", "rel_add", grey), ("公開を終える", "rel_end", grey),
              ("素材を確かめる", "asset_check", grey), ("ファイルを使う", "use", grey), ("ファイルを返す", "free", grey)]
     return items + ([("1週間のまとめ", "report", grey)] if bot.cfg.ai else []), "絵やシーンなど、同時に直せないファイルは「ファイルを使う」で知らせてください。"
 
@@ -110,6 +110,20 @@ async def settings(bot, i, category_id, _):
 
 
 # ---- #進捗 ----
+@on("issue_pick")
+async def issue_pick(bot, i, category_id, _):
+    """まだ担当のいないIssueから選ぶ。GitHubで前から開いていたものも、ここから担当になれる。"""
+    bot.need_member(i.user, category_id)
+    bot.need_repo(category_id)
+    rows = bot.store.all("SELECT * FROM issues WHERE category_id=? AND state='open' AND status='募集中' ORDER BY release IS NULL, number LIMIT 25", category_id)
+    if not rows:
+        raise Refuse("募集中のIssueはありません。")
+
+    async def done(i, value):
+        await tracker.claim(bot, i, category_id, int(value))
+    await say(i, "担当するものを選んでください。", view=pick_one("募集中のIssue", {r["number"]: f"#{r['number']} {r['title']}" for r in rows}, done))
+
+
 @on("report")
 async def report(bot, i, category_id, _):
     bot.need_member(i.user, category_id)
