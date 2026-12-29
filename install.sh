@@ -18,7 +18,11 @@ if grep -qi microsoft /proc/version 2>/dev/null; then
   fi
 fi
 
-if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+case "$(readlink -f "$(command -v docker || true)" 2>/dev/null || true)" in
+  /mnt/wsl/*) die "Docker Desktopにつながっています。Docker Desktopの Settings → Resources → WSL integration で、このUbuntuをオフにし、「wsl --shutdown」のあとでもう一度実行してください。" ;;
+esac
+# コマンドだけあって、本体（docker.service）がないこともある
+if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1 || ! systemctl cat docker.service >/dev/null 2>&1; then
   echo "Dockerを入れます（数分かかります。WSLの警告が出ても、そのまま待ってください）"
   command -v curl >/dev/null || { sudo apt-get update -q; sudo apt-get install -yq curl; }
   file=$(mktemp)
