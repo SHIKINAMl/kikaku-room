@@ -11,6 +11,8 @@ from discord import app_commands
 
 from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, takeover, topics, tracker, upkeep, voice
 from . import config as config_module
+from . import hub  # noqa: F401 （読み込むと、ボタンの処理が登録される）
+from . import talk as talk_module
 from .agent import Setup, Turn
 from .common import Common
 from .github import GitHub, GitHubError
@@ -23,13 +25,17 @@ from .workspace import DOCS_BRANCH, GitError, Workspace
 log = logging.getLogger("kikaku-room")
 NAME = "企画ルーム"
 EVERY = 90   # GitHubを見に行く間隔（秒）
+GUIDES = {
+    "bug_ch": "**不具合を1件につき1つ、投稿してください。**\n1. 題名に、何が起きたかを短く書く\n2. 本文に「何をしたら」「どうなったか」「本当はどうなるはずか」を書く（画像や動画があると助かります）\n3. 話がまとまったら「Issueにする」を押す\n\n直ると、同じスレッドに結果が届きます。",
+    "talk_ch": "**新機能、仕様変更、公開の準備などを、1つの話題につき1つ投稿してください。**\n- 決めたいときは「投票で決める」\n- 会議で話したいときは「会議で話す」\n- 作業になったら「Issueにする」",
+    "asset_ch": "**絵・音・3Dの依頼と提出の場所です。素材1つにつき1つ投稿してください。**\n- 作ってほしいとき: 「依頼にする」\n- できたとき: スレッドにファイルを投稿して「提出する」\n\nGitHubを使わなくても参加できます。"}
 FILES = Path(__file__).parent / "repo_files"
 PERMISSIONS = discord.Permissions(
     view_channel=True, send_messages=True, send_messages_in_threads=True, create_public_threads=True,
     manage_threads=True, manage_channels=True, manage_roles=True, manage_messages=True, embed_links=True,
     # ここから下は、ほかの人に禁止するために必要（自分が持つ権限しか変えられない）。ボット自身は使わない
     create_private_threads=True, create_instant_invite=True, mention_everyone=True,
-    attach_files=True, read_message_history=True, add_reactions=True)
+    attach_files=True, read_message_history=True, add_reactions=True, pin_messages=True)
 
 
 def invite_url(app_id: int) -> str:
@@ -138,8 +144,8 @@ class Bot(discord.Client):
             raise ai.AIError("Claudeの返事が空でした。もう一度試してください。")
         return text
 
-    async def chat(self, category_id, channel, message=None, deep=False) -> None:
-        """#企画 や話し合いのスレッドで、Claudeが会話に参加する。"""
+    async def chat(self, category_id, channel, message=None, deep=False, call: str = "") -> None:
+        """#企画 や話し合いのスレッドで、Claudeが会話に参加する。call は、投稿ではなくボタンで頼まれた内容。"""
         async with self.locks[category_id, "chat"]:
             p = self.store.project(category_id)
             try:
@@ -148,13 +154,15 @@ class Bot(discord.Client):
                 await channel.send(f"{'💰' if self.cfg.ai else '🔌'} {e}")
                 return
             row = self.store.one("SELECT * FROM sessions WHERE channel_id=?", channel.id)
-            if message:
+            newest = message.id if message else row["last_msg"] if row else None
+            if message or call:
                 after = discord.Object(row["last_msg"]) if row and row["last_msg"] else None
-                recent = [m async for m in channel.history(limit=50, before=message, after=after, oldest_first=False)]
+                recent = [m async for m in channel.history(limit=50, **({"before": message} if message else {}), after=after, oldest_first=False)]
                 talk = [await self.to_prompt(m, category_id) for m in reversed(recent) if not m.author.bot and m.content]
                 place = f"場所: 「{channel.name}」のスレッド" if isinstance(channel, discord.Thread) else "場所: #企画"
-                prompt = "\n\n".join([place, *(["これまでの会話:\n" + "\n".join(talk)] if talk else []),
-                                      "あなたへの呼びかけ:\n" + await self.to_prompt(message, category_id)])
+                newest = message.id if message else recent[0].id if recent else newest
+                prompt = "\n\n".join([place, f"一覧（ほかの話し合いとGitHubの写し）:\n{cut(await talk_module.sync(self, category_id), 9000)}", *(["これまでの会話:\n" + "\n".join(talk)] if talk else []),
+                                      "あなたへの呼びかけ:\n" + (await self.to_prompt(message, category_id) if message else call)])
             else:
                 prompt = "直前の呼びかけに、もっと深く考えて答え直してください。前の答えの弱い点、見落とし、別の案も示してください。"
             s = self.settings
@@ -164,7 +172,7 @@ class Bot(discord.Client):
             async with channel.typing():
                 result = await Turn(self.space(category_id), ui, setup, session_id=row["session_id"] if row else None, budget=budget).run(prompt)
             self.store.run("REPLACE INTO sessions VALUES(?,?,?)", channel.id, result.session_id,
-                           message.id if message else row["last_msg"] if row else None)
+                           newest)
             self.store.add_usage(category_id, result.cost)
             if result.error:
                 await channel.send(f"⚠️ {result.error}")
@@ -198,14 +206,14 @@ class Bot(discord.Client):
                 log.error("処理に失敗", exc_info=t.exception())
         task.add_done_callback(done)
 
-    async def sync_docs(self, category_id):
+    async def sync_docs(self, category_id, force: bool = False) -> list[str]:
+        """#資料 とGitHubに出す。出せなかった文書の名前を返す。"""
+        failed = []
         async with self.locks[category_id, "docs"]:
             if channel := self.get_channel(self.store.project(category_id)["docs_ch"]):
-                try:
-                    await docs_sync.sync(self.store, category_id, channel, self.space(category_id).documents())
-                except discord.HTTPException:
-                    log.exception("#資料 の更新に失敗")
+                failed = await docs_sync.sync(self.store, category_id, channel, self.space(category_id).documents(), force)
         await self.push_docs(category_id)
+        return failed
 
     async def connect_repo(self, category_id, data: dict, push: bool) -> None:
         """企画とリポジトリをひも付け、今の状況を取り込む。"""
@@ -242,20 +250,26 @@ class Bot(discord.Client):
         p, category = self.store.project(category_id), self.get_channel(category_id)
         viewer, member, lead = (guild.get_role(p[k]) for k in ("viewer_role", "member_role", "lead_role"))
         rules = overwrites(guild, guild.me, viewer, member, lead)
-        for key, name, topic, tags in (("bug_ch", "バグ報告", "1件につき1つ。何をしたら、どうなったかを書いてください。", []),
+        for key, name, topic, tags in (("bug_ch", "バグ報告", "1件につき1つ。何をしたら、どうなったかを書いてください。", ["遊べない", "見た目", "音", "その他"]),
                                        ("talk_ch", "議論", "新機能、仕様変更、公開の準備など。1つの話題につき1つ。", topics.TAGS),
                                        ("asset_ch", "素材", "絵・音・3Dの依頼と提出。素材1つにつき1つ。", ["絵", "音", "3D", "募集中"])):
             if self.get_channel(p[key] or 0):
                 continue
             try:
                 made = await guild.create_forum(name, category=category, topic=topic, overwrites=rules["talk"],
-                                                available_tags=[discord.ForumTag(name=t) for t in tags])
+                                                available_tags=[discord.ForumTag(name=t) for t in tags], default_reaction_emoji="👍")
             except discord.Forbidden:
                 raise
             except discord.HTTPException:
                 # フォーラムが使えないサーバーでは、普通のチャンネルにして投稿ごとにスレッドを作る
                 made = await category.create_text_channel(name, topic=topic, overwrites=rules["talk"])
             self.store.set_project(category_id, **{key: made.id})
+        p = self.store.project(category_id)
+        for key, tags in (("bug_ch", ["遊べない", "見た目", "音", "その他"]), ("talk_ch", topics.TAGS), ("asset_ch", ["絵", "音", "3D", "募集中"])):
+            try:
+                await self.dress_forum(category_id, key, self.get_channel(p[key] or 0), tags)
+            except discord.HTTPException as e:
+                log.warning("フォーラムの設定を整えられません（%s）: %s", key, e)
         if not self.get_channel(p["progress_ch"] or 0):
             made = await category.create_text_channel("進捗", topic="Issue、PR、ブランチの状況（自動。閲覧専用）", overwrites=rules["look"])
             self.store.set_project(category_id, progress_ch=made.id)
@@ -267,6 +281,20 @@ class Bot(discord.Client):
                 self.store.set_place(category_id, key, made.id)
         for key in ("plan", "progress", "meet", "test"):
             await desk.put(self, category_id, key)
+
+    async def dress_forum(self, category_id, key: str, forum, tags: list[str]) -> None:
+        """絵文字、タグ、最初の投稿をそろえる。足りないと、管理する人にDiscordの準備リストが出続けるため。"""
+        if getattr(forum, "type", None) != discord.ChannelType.forum:
+            return
+        change = {} if forum.default_reaction_emoji else {"default_reaction_emoji": "👍"}
+        if not forum.available_tags:
+            change["available_tags"] = [discord.ForumTag(name=t) for t in tags]
+        if change:
+            await forum.edit(**change)
+        if not self.store.place(category_id, f"guide_{key}"):
+            made = await forum.create_thread(name="📖 このチャンネルの使い方", content=GUIDES[key], auto_archive_duration=10080)
+            self.store.set_place(category_id, f"guide_{key}", made.thread.id)
+            await made.thread.edit(pinned=True, locked=True)
 
     # ---- 起動 ----
     async def setup_hook(self):
@@ -338,7 +366,7 @@ class Bot(discord.Client):
         jobs = [("運用", upkeep.tick, count), ("掲示板", plaza.tick), ("文字起こし", voice.tick)]
         for p in self.store.projects():
             if not p["archived"]:
-                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("朝の連絡", upkeep.morning))]
+                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("朝の連絡", upkeep.morning))]
         for name, func, *args in jobs:
             try:
                 await func(self, *args)
@@ -387,13 +415,16 @@ class Bot(discord.Client):
             await voice.memo(self, message)
         elif isinstance(channel, discord.Thread):
             topic = self.store.one("SELECT kind FROM topics WHERE thread_id=?", channel.id)
-            if not topic:
+            if not topic and channel.parent_id in kinds:   # ボットが止まっている間に立った話題
+                await self.open_topic(channel, message, c, kinds[channel.parent_id])
+            elif not topic:
                 return
-            if topic["kind"] == "asset":
+            elif topic["kind"] == "asset":
                 await assets.posted(self, message, c)
         elif channel.id != p["plan_ch"]:
             return
-        if self.user in message.mentions:
+        # ボットには同じ名前のロールもある。どちらを選んでも、呼びかけとして受け取る
+        if self.user in message.mentions or message.guild.self_role in message.role_mentions:
             self.spawn(self.chat(c, channel, message))
 
     async def on_raw_reaction_add(self, payload):

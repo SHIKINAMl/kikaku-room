@@ -174,6 +174,18 @@ class GitHub:
     async def comments(self, repo, since: str):
         return await self.pages(f"/repos/{repo}/issues/comments", {"since": since, "sort": "updated"}, 2)
 
+    async def issue_comments(self, repo, number):
+        return await self.pages(f"/repos/{repo}/issues/{number}/comments", {}, 3)
+
+    async def merge_pull(self, repo, number, sha, method):
+        """確かめたときの sha から変わっていれば、GitHubが断る。"""
+        try:
+            return await self.request("PUT", f"/repos/{repo}/pulls/{number}/merge", body={"sha": sha, "merge_method": method})
+        except GitHubError as e:
+            if e.status in (405, 409):
+                raise GitHubError(422, "マージできない状態です。確かめたあとに変更が足されたか、リポジトリの決まり（レビューの承認など）を満たしていません。") from None
+            raise
+
     async def milestones(self, repo):
         return await self.pages(f"/repos/{repo}/milestones", {"state": "open"}, 1)
 

@@ -157,7 +157,7 @@ def card(bot, row) -> dict:
     while len(embed) > 5500:   # 全体で6000文字まで
         embed.remove_field(len(embed.fields) - 1)
     if done:
-        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0)] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
+        items = [Act("todo_issues", c, t, "まとめてIssueにする", BLUE, 0), *([Act("take_plan", c, t, "Claudeに企画書をまとめてもらう", row=0)] if bot.cfg.ai else [])] if kind == "take" else [Act("todo_issue", c, t, "宿題をIssueにする", row=0)] if kind != "test" else [Act("note_issue", c, t, "Issueにする", row=0)]
     elif kind == "meet":
         items = [Act("rsvp_yes", c, t, "出る", GREEN, 0), Act("rsvp_late", c, t, "遅れる", row=0), Act("rsvp_no", c, t, "出られない", row=0),
                  Act("room_report", c, t, "進捗を書く", BLUE, 1), Act("room_topic", c, t, "話したいことを足す", row=1),
@@ -728,6 +728,9 @@ async def finish(bot, thread_id, draft: dict, user) -> None:
     if thread := await tracker.open_channel(bot, thread_id):
         lines = [f"✅ **{KINDS[kind][1]}を終えました。** 記録は #資料 にあります。", *(f"📌 {x}" for x in draft["decision"]), *(f"📝 {x}" for x in draft["todo"])]
         await thread.send(cut("\n".join(lines), 1900), allowed_mentions=QUIET)
+    if kind == "take":
+        from . import takeover
+        await takeover.fill_plan(bot, c)
     if kind != "test":
         await desk.put(bot, c, "meet")
     await bot.sync_docs(c)

@@ -2,7 +2,7 @@
 import logging
 import re
 
-from . import roles, rooms, when
+from . import roles, rooms
 from .github import GitHubError
 from .store import now
 from .text import cut
@@ -81,15 +81,110 @@ async def take(bot, i, name: str, data, docs: dict) -> tuple[int, int]:
     await roles.refresh(bot, category_id)
     if data:
         await bot.connect_repo(category_id, data, push=bool(data["private"]))
-    for path, text in docs.items():
-        await ws.write(f"docs/引き継ぎ/{path.replace('/', '_')}", f"> GitHubの `{path}` の写し（{when.today()}）。最新のものはGitHubにあります。\n\n{text}", f"引き継ぎ: {path}")
-    plan = ws.read("docs/企画書.md")
-    await ws.write("docs/企画書.md", plan + "\n## 引き継ぎ\n\n途中から引き継いだ企画です。これまでの資料は docs/引き継ぎ にあります。\n", "引き継ぎの案内")
+    if data:
+        await copy(ws, docs)
+        bot.store.meta(f"docs_from:{category_id}", (await bot.github.branch(data["full_name"], data["default_branch"]))["commit"]["sha"])
+    await ws.write("docs/企画書.md", ws.read("docs/企画書.md") + f"\n{BLANK}\n", "引き継ぎの案内")
+    await fill_plan(bot, category_id)
     extra = ("GitHubのIssue、PR、ブランチ、公開予定は取り込みました。#進捗 の「作業を選んで担当する」から、前からあるIssueの担当にもなれます。\n" if data else "") \
         + "**このスレッドに文書（.md / .txt）を貼ると取り込みます。** 「決まっていること」「残っていること」などの見出しの下にある箇条書きは、自動で分けて記録します。"
     row = await rooms.create(bot, category_id, "take", name, now(), i.user, extra=extra)
     await bot.sync_docs(category_id)
     return category_id, row["thread_id"]
+
+
+# ---- 資料を新しく保つ ----
+COPY = "> GitHubの `"            # 写しの1行目。人が貼った文書と見分ける
+BLANK = "（途中から引き継いだ企画です。引き継ぎを終えると、ここに内容が入ります）"
+AUTO = "<!-- 引き継ぎから自動で作成 -->"
+
+
+async def copy(ws, docs: dict) -> bool:
+    """GitHubの文書の写しを置く。READMEは、そのまま概要にする。"""
+    changed, keep = False, set()
+    for path, text in docs.items():
+        body = f"{COPY}{path}` の写しです。直すときはGitHubで直してください。\n\n{text}"
+        if path.lower() == "readme.md":
+            old = ws.read("README.md")
+            if old and "まだ企画の段階です。" not in old and not old.startswith(COPY):
+                continue   # こちらで書いた概要があれば、上書きしない
+            changed |= await ws.write("README.md", body, "GitHubのREADMEを反映")
+        else:
+            name = f"docs/引き継ぎ/{path.replace('/', '_')}"
+            keep.add(name)
+            changed |= await ws.write(name, body, f"GitHubの文書を反映: {path}")
+    for old in (ws.root / "docs/引き継ぎ").glob("*.md"):   # GitHubで消えたり、名前が変わったりしたもの
+        name = str(old.relative_to(ws.root))
+        if name not in keep and ws.read(name).startswith(COPY):
+            old.unlink()
+            changed |= await ws.commit(f"GitHubにない写しを消す: {old.name}")
+    return changed
+
+
+def taken(bot, category_id) -> bool:
+    return bot.store.one("SELECT 1 FROM rooms WHERE category_id=? AND kind='take'", category_id) is not None
+
+
+async def follow(bot, category_id, force: bool = False) -> bool:
+    """引き継いだ企画の文書を、GitHubの今の内容に合わせる。変わったら True。"""
+    p = bot.store.project(category_id)
+    if not taken(bot, category_id):
+        return False
+    changed = False
+    if p["repo"]:
+        sha = (await bot.github.branch(p["repo"], p["base"]))["commit"]["sha"]
+        if force or bot.store.meta(f"docs_from:{category_id}") != sha:
+            changed = await copy(bot.space(category_id), await bot.github.texts(p["repo"], p["base"], wanted))
+            bot.store.meta(f"docs_from:{category_id}", sha)
+    return await fill_plan(bot, category_id) or changed
+
+
+async def fill_plan(bot, category_id) -> bool:
+    """企画書がひな形のままなら、引き継ぎで集まった内容で埋める。人やClaudeが書いたものは変えない。"""
+    ws, store = bot.space(category_id), bot.store
+    old, p = ws.read("docs/企画書.md"), store.project(category_id)
+    if not (AUTO in old or BLANK in old or "途中から引き継いだ企画です。これまでの資料は" in old and "（未定）" in old):
+        return False
+    room = store.one("SELECT * FROM rooms WHERE category_id=? AND kind='take' ORDER BY thread_id DESC", category_id)
+    got = {k: [n["text"] for n in rooms.notes(store, room["thread_id"], k)] if room else [] for k in ("state", "decision", "todo", "care")}
+    about = next((x.strip() for x in ws.read("README.md").removeprefix(COPY).split("\n\n")[1:] if x.strip() and not re.match(r"\s*([#>`|!\[<]|まだ企画の段階)", x)), "")
+    if not about and not any(got.values()):
+        return False
+    docs = [x.stem for x in sorted((ws.root / "docs/引き継ぎ").glob("*.md"))]
+    parts = [("ひとことで言うと", [cut(about.replace("**", ""), 500) or "（未定）"]), ("今の状況", got["state"]), ("決まっていること", got["decision"]),
+             ("残っていること", got["todo"]), ("気をつけること", got["care"]), ("くわしい資料", docs)]
+    text = f"# 企画書: {p['name']}\n\n{AUTO}\n"
+    for title, lines in parts:
+        if lines:
+            text += f"\n## {title}\n\n" + (lines[0] if title == "ひとことで言うと" else "\n".join(f"- {x}" for x in lines)) + "\n"
+    return await ws.write("docs/企画書.md", text, "引き継ぎの内容を企画書に入れる")
+
+
+@on("docs_new")
+async def docs_new(bot, i, category_id, _):
+    """#資料 を、今の内容で出し直す。"""
+    bot.need_member(i.user, category_id)
+    await i.response.defer(ephemeral=True, thinking=True)
+    note = ""
+    try:
+        await follow(bot, category_id, force=True)
+    except GitHubError as e:
+        note = f"\n⚠️ GitHubの文書は取れませんでした。{e}"
+    failed = await bot.sync_docs(category_id, force=True)
+    if failed:
+        note += "\n⚠️ 出せなかった文書: " + "、".join(failed) + "\n少し待って、もう一度押してください。続くときは `room logs` を確かめてください。"
+    await say(i, cut(f"<#{bot.store.project(category_id)['docs_ch']}> を更新しました。{note}", 1900))
+
+
+@on("take_plan")
+async def take_plan(bot, i, category_id, _):
+    bot.need_member(i.user, category_id)
+    bot.budget(category_id)
+    await i.response.send_message("🤖 資料を読んで、企画書をまとめています…", ephemeral=True)
+    bot.spawn(bot.chat(category_id, i.channel, call=(
+        f"[{i.user.display_name}] 途中から引き継いだ企画です。README.md、docs/引き継ぎ/、docs/決定事項.md を読み、docs/企画書.md を今の内容に合わせて書き直してください。"
+        f"見出しは、ひとことで言うと、目的、主な内容、今の状況、残っていること、未決定のこと。資料にないことは「（未定）」とし、推測で埋めないでください。「{AUTO}」の行は消してください。"
+        "終わったら、変えた点と、人に決めてほしいことを短く教えてください。")))
 
 
 # ---- 今の状況をまとめる ----

@@ -22,7 +22,7 @@ class Msg:
     def __init__(self, box, content="", author=None, **kw):
         assert len(content or "") <= 2000, len(content)
         self.id, self.box, self.content, self.kw = next(IDS), box, content or "", kw
-        self.author, self.attachments, self.mentions = author, [], []
+        self.author, self.attachments, self.mentions, self.role_mentions = author, [], [], []
         self.type, self.clean_content, self.guild, self.channel = discord.MessageType.default, self.content, box.guild, box
         self.pin, self.reactions, self.jump_url = AsyncMock(), [], f"https://discord.com/channels/1/{box.id}/{self.id}"
 
@@ -52,6 +52,12 @@ class Chan:
         self.id, self.guild, self.name, self.messages, self.archived = next(IDS), guild, name, [], False
         self.overwrites, self.category_id = overwrites, getattr(category, "id", None)
         self.mention = f"<#{self.id}>"
+
+    @property
+    def last_message_id(self): return self.messages[-1].id if self.messages else None
+
+    @property
+    def threads(self): return [c for c in self.guild.channels.values() if getattr(c, "parent_id", None) == self.id]
 
     async def send(self, content="", **kw):
         m = Msg(self, content, types.SimpleNamespace(bot=True, id=1, display_name="bot"), **kw)
@@ -90,10 +96,22 @@ class Chan:
         return "\n".join(m.content for m in self.messages)
 
 
+class Forum(Chan):
+    type = discord.ChannelType.forum
+    default_reaction_emoji = None
+
+    async def create_thread(self, name, content, **kw):
+        t = self.guild.add(Thread(self, name))
+        t.owner_id = 1
+        return types.SimpleNamespace(thread=t, message=await t.send(content))
+
+
 class Thread(Chan):
     def __init__(self, parent, name=""):
         super().__init__(parent.guild, name)
         self.parent, self.parent_id = parent, parent.id
+
+    async def delete(self): self.guild.channels.pop(self.id)
 
 
 class Role:
@@ -140,10 +158,12 @@ class Guild:
     async def create_category(self, name, overwrites):
         return self.add(Chan(self, name, overwrites=overwrites))
 
-    async def create_forum(self, name, category, topic, overwrites, available_tags):
+    async def create_forum(self, name, category, topic, overwrites, available_tags, default_reaction_emoji=None):
         if not self.forum:
             raise discord.HTTPException(MagicMock(status=400), "no forum")
-        return self.add(Chan(self, name, topic, overwrites, category))
+        f = self.add(Forum(self, name, topic, overwrites, category))
+        f.topic, f.available_tags, f.default_reaction_emoji = topic, available_tags, default_reaction_emoji
+        return f
 
     async def create_text_channel(self, name, topic=None, position=None, overwrites=None):
         return self.add(Chan(self, name, topic, overwrites))
@@ -219,7 +239,7 @@ class FakeGitHub:
     def __init__(self):
         self.items, self.prs, self.notes, self.tree, self.files = {}, {}, [], {}, None
         self.goals, self.made, self.repo_error, self.renamed = {}, [], None, None
-        self.published, self.papers = [], {}
+        self.published, self.papers, self.base_sha = [], {}, "b1"
         self.private, self.count, self.ci_result = True, itertools.count(1), "success"
 
     def new_issue(self, title, body="", labels=(), milestone=None):
@@ -231,7 +251,7 @@ class FakeGitHub:
     def new_pull(self, title, author, branch, body="", draft=False):
         n = next(self.count)
         self.prs[n] = {"number": n, "title": title, "body": body, "html_url": f"https://github.com/o/r/pull/{n}", "state": "open", "draft": draft,
-                       "merged_at": None, "user": {"login": author}, "head": {"ref": branch, "sha": f"sha{n}"}}
+                       "merged_at": None, "user": {"login": author}, "head": {"ref": branch, "sha": f"sha{n}"}, "base": {"ref": "main"}, "mergeable": True}
         return self.prs[n]
 
     def merge(self, pr, closes=None):
@@ -263,9 +283,9 @@ class FakeGitHub:
         if repo.startswith("team/") and repo not in self.made:
             raise GitHubError(404)
         return {"full_name": self.renamed or repo, "default_branch": "main", "private": self.private, "html_url": "https://github.com/" + repo}
-    async def branch(self, repo, name): return {"protected": False}
+    async def branch(self, repo, name): return {"protected": False, "commit": {"sha": self.base_sha}}
     async def issues(self, repo, since): return json.loads(json.dumps(list(self.items.values())))
-    async def issue(self, repo, n): return self.items[n]
+    async def issue(self, repo, n): return {**self.items[n], "comments": 1} if n in self.items else {**self.prs[n], "pull_request": {}}
     async def create_issue(self, repo, title, body, labels, milestone=None): return self.new_issue(title, body, labels, milestone)
 
     async def edit_issue(self, repo, n, **v):
@@ -274,11 +294,17 @@ class FakeGitHub:
         if "milestone" in v:
             v["milestone"] = self.goals.get(v["milestone"])
         v.pop("state_reason", None)
-        self.items[n].update(v)
+        self.items.get(n, self.prs.get(n)).update(v)
 
     async def comment(self, repo, n, text):
         self.notes.append({"id": next(self.count), "body": text, "updated_at": stamp(), "issue_url": f"https://x/issues/{n}"})
     async def comments(self, repo, since): return self.notes
+    async def issue_comments(self, repo, n): return [{"user": {"login": "x"}, "body": c["body"]} for c in self.notes if c["issue_url"].endswith(f"/{n}")]
+
+    async def merge_pull(self, repo, n, sha, method):
+        assert self.prs[n]["head"]["sha"] == sha
+        self.prs[n].update(state="closed", merged_at=stamp(), method=method)
+
     async def milestones(self, repo): return [m for m in self.goals.values() if m["state"] == "open"]
 
     async def save_milestone(self, repo, title, day, number=None):

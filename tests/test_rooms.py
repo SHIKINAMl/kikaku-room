@@ -1,4 +1,5 @@
 """会議、投票、テストプレイ、共通の場所、運用の見守り、録音の受け渡しを確かめる。"""
+import asyncio
 import dataclasses
 import json
 import sqlite3
@@ -8,12 +9,14 @@ import types
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
 
 from app import plaza, polls, rooms, tracker, upkeep, when
 from app.store import Store, now
 from app.workspace import JST
-from tests.fakes import File, Msg, Press
+from tests.fakes import File, Msg, Press, Thread
 from tests.test_flow import Base
 from app.ui import HANDLERS, explain_error
 
@@ -238,6 +241,7 @@ class RoomsTest(Base):
         self.assertEqual((self.p()["repo"], self.p()["confirmed"], self.p()["lead_id"]), ("me/game", 1, self.boss.id))
         ws = self.bot.space(self.c)
         self.assertIn("剣と魔法", ws.read("docs/引き継ぎ/docs_企画書.md"))
+        self.assertIn("遊び方", ws.read("README.md"))
         self.assertIn("つながっています", (await (await self.hit("take_new", self.boss)).fill("二つ目", "me/game")).said)
         # 前からあるIssueの担当になる
         await self.cmd("invite", self.boss, self.ch("plan_ch"), self.taro)
@@ -265,6 +269,174 @@ class RoomsTest(Base):
         self.assertIn("2件", i.said)
         self.assertEqual({"音を入れる", "敵を増やす"} - {x["title"] for x in self.gh.items.values()}, set())
         self.assertIn("残っている作業はありません", (await self.press("todo_issues", self.taro, t.id, t)).said)
+
+    async def test_documents_follow_github(self):
+        self.gh.papers = {"README.md": "# 剣のゲーム\n\n魔法陣を育てるゲームです。\n\n## 遊び方", "docs/仕様.md": "古い仕様"}
+        await (await (await self.hit("take_new", self.boss)).fill("ゲーム", "me/game")).click("引き継ぐ")
+        self.c = self.store.projects()[0]["category_id"]
+        ws, docs = self.bot.space(self.c), self.ch("docs_ch")
+
+        def shown(path):
+            row = self.store.one("SELECT * FROM docs WHERE path=?", path)
+            return self.g.channels[row["thread_id"]].text() if row else None
+        # 概要と企画書は、ひな形のままにしない
+        self.assertIn("魔法陣を育てる", shown("README.md"))
+        self.assertIn("魔法陣を育てる", shown("docs/企画書.md"))
+        t = self.thread()
+        await (await self.press("take_say", self.boss, t.id, t)).fill("1面まで動く", "", "音を入れる", "")
+        await (await self.press("room_end", self.boss, t.id, t)).click("この内容で残す")
+        self.assertIn("1面まで動く", shown("docs/企画書.md"))
+        self.assertNotIn("（未定）", shown("docs/企画書.md"))
+        # GitHubで変わったら追いかける。消えた文書は外す
+        self.gh.papers = {"README.md": "# 剣のゲーム\n\n新しい説明です。", "docs/計画.md": "次の計画"}
+        await self.go_poll()
+        self.assertIn("古い仕様", shown("docs/引き継ぎ/docs_仕様.md"))   # 変更がなければ、取りにいかない
+        self.gh.base_sha = "b2"
+        await self.go_poll()
+        self.assertIn("新しい説明", shown("README.md"))
+        self.assertIsNone(shown("docs/引き継ぎ/docs_仕様.md"))
+        self.assertIn("次の計画", shown("docs/引き継ぎ/docs_計画.md"))
+        # 人やClaudeが直した企画書は、上書きしない
+        await ws.write("docs/企画書.md", "# 直した企画書", "x")
+        self.gh.base_sha = "b3"
+        await self.go_poll()
+        self.assertEqual(ws.read("docs/企画書.md"), "# 直した企画書")
+        # 手で更新。1つ失敗しても、ほかは更新する
+        real = Thread.send
+        async def broken(me, content="", **kw):
+            if "役割" in content:
+                raise discord.HTTPException(MagicMock(status=500), "x")
+            return await real(me, content, **kw)
+        self.store.run("DELETE FROM docs")
+        with patch.object(Thread, "send", broken), self.assertLogs("app.docs_sync", "ERROR"):
+            i = await self.press("docs_new", self.boss, channel=self.ch("plan_ch"))
+        self.assertIn("出せなかった文書: docs/役割分担.md", i.said)
+        self.assertIn("直した企画書", shown("docs/企画書.md"))
+        self.assertNotIn("出せなかった", (await self.press("docs_new", self.boss, channel=self.ch("plan_ch"))).said)
+        self.assertTrue(docs.messages)
+
+    # ---- DiscordからGitHubを操作する ----
+    async def test_issue_from_discord(self):
+        await self.start()
+        i = await self.press("issues", self.taro, channel=self.ch("progress_ch"))
+        new = await (await i.click("新しく作る")).fill("音を足す", "ジャンプの音", "- 鳴る")
+        self.assertIn("登録しました", (await new.click("登録する")).said)
+        n = max(self.gh.items)
+        self.assertNotIn("話し合いから作成", self.gh.items[n]["body"])
+        i = await self.pick(await self.press("issues", self.taro, channel=self.ch("progress_ch")), str(n))
+        self.assertIn("ジャンプの音", i.embed.description)
+        await (await self.press("issue_say", self.taro, n)).fill("今週やります")
+        found = await (await (await self.press("issues", self.taro)).click("探す")).fill(f"#{n}")
+        self.assertIn("今週やります", str(found.embed.to_dict()))
+        self.assertIn("見つかりません", (await (await (await self.press("issues", self.taro)).click("探す")).fill("ない言葉")).said)
+        # 直す。書いている間にGitHubで変わったら、上書きしない
+        edit = await self.press("issue_edit", self.taro, n)
+        self.gh.items[n]["body"] = "ほかの人が直した"
+        self.assertIn("GitHubで本文が変わりました", (await edit.fill("題", "本文")).said)
+        await (await self.press("issue_edit", self.taro, n)).fill("効果音を足す", "新しい本文")
+        self.assertEqual((self.gh.items[n]["title"], self.gh.items[n]["body"], self.issue(n)["title"]), ("効果音を足す", "新しい本文", "効果音を足す"))
+        self.gh.items[n]["body"] = "長" * 5000
+        long = await self.press("issue_edit", self.taro, n)
+        self.assertEqual(len(long.modal.fields), 1)
+        await long.fill("効果音")
+        self.assertEqual(len(self.gh.items[n]["body"]), 5000)
+        # 閉じる、開き直す
+        await (await self.press("issue_close", self.taro, n)).click("終わった")
+        self.assertEqual((self.gh.items[n]["state"], self.issue(n)["status"]), ("closed", "完了"))
+        await self.go_poll()
+        self.assertNotIn("GitHubでIssueが閉じられ", self.ch("progress_ch").text())
+        await self.press("issue_reopen", self.taro, n)
+        self.assertEqual((self.gh.items[n]["state"], self.issue(n)["status"]), ("open", "募集中"))
+        self.assertIn("企画のメンバー", (await self.press("issue_close", self.out, n)).said)
+
+    async def test_merge_from_discord(self):
+        await self.start()
+        n, thread = await self.make_issue()
+        pr = self.gh.new_pull("壁を直す", "taro", f"{n}-wall", f"Closes #{n}")
+        await self.go_poll()
+        k = pr["number"]
+        i = await self.pick(await self.press("pulls", self.hana, channel=self.ch("progress_ch")), str(k))
+        self.assertIn("できます", str(i.embed.to_dict()))
+        self.assertIn("まとめ役", (await self.press("pr_merge", self.hana, k)).said)
+        for change, why in (({"mergeable": False}, "競合"), ({"draft": True}, "下書き")):
+            pr.update(change)
+            self.assertIn(why, (await self.press("pr_merge", self.boss, k)).said)
+            pr.update(mergeable=True, draft=False)
+        for ci, why in (("failure", "失敗しています"), ("running", "途中")):
+            self.gh.ci_result = ci
+            self.assertIn(why, (await self.press("pr_merge", self.boss, k)).said)
+        self.gh.ci_result = "success"
+        i = await self.press("pr_merge", self.boss, k)
+        self.assertEqual(pr["state"], "open")   # 確認の前には取り込まない
+        self.assertIn("マージしました", (await i.click("マージする")).said)
+        self.assertEqual(pr["method"], "merge")
+        self.assertIn("確認をお願いします", thread.text())
+        self.assertIn("もう閉じて", (await self.press("pr_merge", self.boss, k)).said)
+        other = self.gh.new_pull("やめる", "hana", "x")
+        await self.go_poll()
+        self.assertIn("作った人か", (await self.press("pr_close", self.taro, other["number"])).said)
+        await (await self.press("pr_close", self.hana, other["number"])).click("閉じる")
+        self.assertEqual(other["state"], "closed")
+
+    # ---- Claudeが話し合いを読む ----
+    async def test_ai_can_read_forums(self):
+        from app import bot as bot_module, talk
+        await self.start()
+        n, bug = await self.make_issue()
+        idea = await self.topic(kind="talk_ch")
+        await self.write(idea, self.taro, "色は青がいい")
+        text = await talk.sync(self.bot, self.c)
+        self.assertIn(f"Issue #{n}", text)
+        self.assertIn("議論: すり抜け", text)
+        home = self.bot.space(self.c).root / ".git/talk"
+        self.assertIn("色は青がいい", (home / f"{idea.id}.md").read_text())
+        self.assertIn("すり抜ける", (home / "GitHub.md").read_text())
+        self.assertFalse(any("talk" in k for k in self.bot.space(self.c).documents()))
+        # 変わっていないスレッドは読み直さない
+        with patch.object(talk, "lines", AsyncMock(return_value=["x"])) as read:
+            await talk.sync(self.bot, self.c)
+            self.assertEqual(read.await_count, 1)   # #企画 だけ
+        # ボットが止まっている間に立った話題も受け付ける
+        late = self.g.add(Thread(self.ch("talk_ch"), "止まっている間の話"))
+        late.messages.append(Msg(late, "あとで気づいてほしい", self.hana))
+        await self.bot.patrol_once()
+        await self.bot.patrol_once()
+        self.assertEqual(late.text().count("話がまとまったら"), 1)
+        # 呼びかけると、一覧が渡る。同じ名前のロールを選んだ場合も受け取る
+        calls = []
+
+        class FakeTurn:
+            def __init__(self, *a, **kw): pass
+            async def run(self, prompt):
+                calls.append(prompt)
+                return types.SimpleNamespace(session_id="s", cost=0, error=None)
+        with patch.object(bot_module, "Turn", FakeTurn):
+            m = Msg(idea, "@開発デスク どう思う？", self.hana)
+            m.role_mentions = [self.g.self_role]
+            idea.messages.append(m)
+            await self.bot.on_message(m)
+            await asyncio.gather(*self.bot.tasks)
+            await self.press("ask_ai", self.taro, late.id, late)
+            await asyncio.gather(*self.bot.tasks)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("止まっている間の話", calls[0])
+        self.assertIn("あとで気づいてほしい", calls[1])
+
+    async def test_forums_are_dressed(self):
+        await self.start()
+        for key in ("bug_ch", "talk_ch", "asset_ch"):
+            f = self.ch(key)
+            self.assertTrue(f.default_reaction_emoji and f.available_tags and f.topic)
+            guide, = f.threads
+            self.assertTrue(guide.pinned and guide.locked)
+        # 前からあるフォーラムも、/setup でそろえる。案内は増やさない
+        f = self.ch("talk_ch")
+        f.default_reaction_emoji, f.available_tags = None, []
+        await self.cmd("setup", self.boss, None)
+        self.assertTrue(f.default_reaction_emoji and f.available_tags)
+        self.assertEqual(len(f.threads), 1)
+        await self.bot.patrol_once()
+        self.assertIsNone(self.store.one("SELECT 1 FROM topics"))
 
     async def test_take_over_without_repo(self):
         i = await (await self.hit("take_new", self.boss)).fill("紙のゲーム", "")

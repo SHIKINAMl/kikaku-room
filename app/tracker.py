@@ -113,7 +113,7 @@ async def card(bot, row, role: str = "") -> None:
     if names:
         text += f"\n担当の候補: {'、'.join(names)}（{role}）"
     view = buttons(Act("claim", c, n, "自分がやる", GREEN), Act("area", c, n, "触る場所を変える"),
-                   Act("checker", c, n, "確認役になる"), Act("release", c, n, "手放す"), Act("rel_mark", c, n, "公開予定"))
+                   Act("checker", c, n, "確認役になる"), Act("release", c, n, "手放す"), Act("issue_open", c, n, "見る・直す"))
     await tell(bot, row, text, view)
     if row["thread_id"]:
         await feed(bot, c, f"📌 新しいIssue {link(row)}　<#{row['thread_id']}>")
@@ -347,7 +347,7 @@ async def on_issue(bot, c, data, quiet, by_pr=False) -> None:
         add_issue(store, c, data)
         if not quiet and data["state"] == "open":
             row = store.issue(c, n)
-            await feed(bot, c, f"📌 新しいIssue {link(row)}", buttons(Act("claim", c, n, "自分がやる", GREEN), Act("rel_mark", c, n, "公開予定")))
+            await feed(bot, c, f"📌 新しいIssue {link(row)}", buttons(Act("claim", c, n, "自分がやる", GREEN), Act("issue_open", c, n, "見る・直す")))
         return
     store.set_issue(c, n, title=data["title"], release=(data.get("milestone") or {}).get("title"))
     logins = [a["login"] for a in data["assignees"]]
@@ -419,7 +419,7 @@ async def on_pull(bot, p, data, quiet) -> None:
         store.set_issue(c, number, status=REVIEW if state == "open" else WORKING, active_at=now(), nudged_at=None)
     if quiet:
         return
-    view = buttons(Act("explain", c, n, "やさしく説明"))
+    view = buttons(Act("pr_open", c, n, "見る・マージする" if state in ("open", "draft") else "見る"), Act("explain", c, n, "やさしく説明"))
     if state == "merged":
         await feed(bot, c, f"🟣 マージされました {link(pr)}（{who(store, author)}）", view)
         if row and row["status"] != DONE:
@@ -571,13 +571,15 @@ async def follow_rename(bot, category_id) -> None:
 
 async def round_trip(bot, category_id, count: int) -> None:
     """1回分の見回り。重い確認は間を空ける。"""
-    from . import rooms   # 互いに使うため、ここで読み込む
+    from . import rooms, takeover   # 互いに使うため、ここで読み込む
     await poll(bot, category_id)
     if count % 5 == 0:
         await follow_rename(bot, category_id)
         await poll_branches(bot, category_id)
         await poll_releases(bot, category_id)
         await rooms.releases(bot, category_id)
+        if await takeover.follow(bot, category_id):
+            await bot.sync_docs(category_id)
         try:
             await poll_ci(bot, category_id)
         except GitHubError as e:

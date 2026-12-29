@@ -58,6 +58,7 @@ async def put(bot, category_id, key: str, move: bool = False) -> None:
 @place("plan", "💬 企画の相談", "ふだんの相談は、ここにそのまま書いてください。")
 def plan_panel(bot, category_id):
     return ([("決まったことを残す", "decide", GREEN), ("投票で決める", "poll_new", BLUE), ("人を追加", "invite", discord.ButtonStyle.secondary),
+             ("資料を更新", "docs_new", discord.ButtonStyle.secondary),
              ("この企画の設定", "settings", discord.ButtonStyle.secondary)],
             f"{bot.user.mention} と呼びかけると、Claudeも参加します。" if bot.cfg.ai else "")
 
@@ -65,7 +66,7 @@ def plan_panel(bot, category_id):
 @place("progress", "📊 進み具合", "作業の状況が自動で流れます。")
 def progress_panel(bot, category_id):
     grey = discord.ButtonStyle.secondary
-    items = [("自分の予定", "mine", BLUE), ("作業を選んで担当する", "issue_pick", GREEN), ("公開予定を足す・直す", "rel_add", grey), ("公開を終える", "rel_end", grey),
+    items = [("Issueを見る・直す", "issues", GREEN), ("PRを見る・マージする", "pulls", GREEN), ("自分の予定", "mine", BLUE), ("作業を選んで担当する", "issue_pick", grey), ("公開予定を足す・直す", "rel_add", grey), ("公開を終える", "rel_end", grey),
              ("素材を確かめる", "asset_check", grey), ("ファイルを使う", "use", grey), ("ファイルを返す", "free", grey)]
     return items + ([("1週間のまとめ", "report", grey)] if bot.cfg.ai else []), "絵やシーンなど、同時に直せないファイルは「ファイルを使う」で知らせてください。"
 

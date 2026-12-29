@@ -28,7 +28,7 @@ async def opened(bot, thread, starter, category_id, kind: str) -> None:
     bot.store.run("INSERT OR IGNORE INTO topics VALUES(?,?,?,?)", thread.id, category_id, kind, starter.author.id)
     call = f"{bot.user.mention} と呼ぶと、Claudeも話し合いに参加します。" if bot.cfg.ai else ""
     await thread.send(f"話がまとまったら「Issueにする」を押してください。{call}",
-                      view=buttons(Act("topic_issue", category_id, thread.id, "Issueにする", BLUE), *([Act("poll_new", category_id, thread.id, "投票で決める"), Act("thread_meet", category_id, thread.id, "会議で話す")] if kind == "talk" else [])), allowed_mentions=QUIET)
+                      view=buttons(Act("topic_issue", category_id, thread.id, "Issueにする", BLUE), *([Act("ask_ai", category_id, thread.id, "Claudeに整理してもらう")] if bot.cfg.ai else []), *([Act("poll_new", category_id, thread.id, "投票で決める"), Act("thread_meet", category_id, thread.id, "会議で話す")] if kind == "talk" else [])), allowed_mentions=QUIET)
     if kind == "bug" and bot.cfg.ai:
         try:
             data = ai.parse_json(await bot.ask(category_id, CHECK, f"題名: {thread.name}\n本文: {starter.clean_content}\n添付: {len(starter.attachments)}個"))
@@ -140,7 +140,7 @@ async def register(bot, category_id, thread_id, draft, user):
     async with bot.locks[category_id, "issue"]:
         labels = [{"bug": "bug", "feature": "enhancement"}.get(draft["kind"], KINDS[draft["kind"]])]
         target = tracker.need_release(bot.store, category_id, draft["release"]) if draft["release"] else None
-        body = f"{draft['body']}\n\n---\nDiscordの話し合いから作成: https://discord.com/channels/{bot.guild_id}/{thread_id}"
+        body = draft["body"] + (f"\n\n---\nDiscordの話し合いから作成: https://discord.com/channels/{bot.guild_id}/{thread_id}" if thread_id else "")
         made = await bot.github.create_issue(p["repo"], draft["title"], body, labels, target["number"] if target else None)
         topic = bot.store.one("SELECT author_id FROM topics WHERE thread_id=?", thread_id)
         tracker.add_issue(bot.store, category_id, made, thread_id=thread_id, reporter_id=topic["author_id"] if topic else user.id,
