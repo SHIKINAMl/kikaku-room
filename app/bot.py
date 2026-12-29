@@ -9,7 +9,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 
-from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, state, takeover, topics, tracker, upkeep, voice
+from . import admin, ai, assets, desk, docs_sync, plaza, polls, roles, rooms, server, state, stick, takeover, topics, tracker, upkeep, voice
 from . import config as config_module
 from . import hub  # noqa: F401 （読み込むと、ボタンの処理が登録される）
 from . import talk as talk_module
@@ -76,6 +76,7 @@ class Bot(discord.Client):
         self.common = Common(cfg.data_dir / "common")
         self.github = GitHub(cfg.github_token, cfg.github_org, cfg.github_personal)
         self.patrol: asyncio.Task | None = None
+        self.flow: dict[int, int] = {}   # 案内より下に重なった投稿の数
         register(self)
         admin.register(self)
         server.register(self)
@@ -408,7 +409,7 @@ class Bot(discord.Client):
         jobs = [("運用", upkeep.tick, count), ("掲示板", plaza.tick), ("共通の案内", desk.sink, 0), ("文字起こし", voice.tick)]
         for p in self.store.projects():
             if not p["archived"]:
-                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("案内", desk.sink), ("今の状況", state.tick), ("朝の連絡", upkeep.morning))]
+                jobs += [(f"{p['name']}の{t}", f, p["category_id"]) for t, f in (("会議", rooms.tick), ("投票", polls.tick), ("話題", talk_module.tick), ("案内", desk.sink), ("ボタン", stick.tick), ("今の状況", state.tick), ("朝の連絡", upkeep.morning))]
         for name, func, *args in jobs:
             try:
                 await func(self, *args)
@@ -469,6 +470,8 @@ class Bot(discord.Client):
             await desk.put(self, c, "plan", move=True)
         if isinstance(channel, discord.Thread) and message.id != channel.id:
             await topics.typed(self, message, channel, c)
+        if message.id != channel.id and channel.id not in kinds:
+            await stick.spoke(self, c, channel, plan=channel.id == p["plan_ch"])
         # ボットには同じ名前のロールもある。どちらを選んでも、呼びかけとして受け取る
         if self.user in message.mentions or message.guild.self_role in message.role_mentions:
             self.spawn(self.chat(c, channel, message))

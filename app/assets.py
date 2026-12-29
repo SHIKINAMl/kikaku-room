@@ -3,7 +3,7 @@ import re
 
 import discord
 
-from . import topics, tracker
+from . import stick, topics, tracker
 from .common import unzip
 from .store import now
 from .text import cut
@@ -49,16 +49,16 @@ async def opened(bot, thread, starter, category_id) -> None:
         "**素材のスレッドです。**\n- **作ってほしいとき:** 「依頼にする」で、大きさや期限を書いてIssueにします\n"
         "- **できたとき:** ここにファイルを投稿し、出てくる「提出する」を押します。直した版も同じように出してください\n"
         "- **元データや大きいファイル:** Google Driveなどに置き、リンクを貼ってください\n"
-        "- **3D:** 見た目の分かる画像か動画を、別の投稿で添えると確認しやすくなります",
-        view=buttons(Act("asset_order", category_id, thread.id, "依頼にする", BLUE), Act("asset_info", category_id, thread.id, "素材の情報を書く")),
-        allowed_mentions=QUIET)
+        "- **3D:** 見た目の分かる画像か動画を、別の投稿で添えると確認しやすくなります", allowed_mentions=QUIET)
+    await stick.refresh(bot, thread.id, move=True)
 
 
 async def posted(bot, message, category_id) -> None:
     """ファイルかリンクが投稿されたら、提出かどうかを聞く。参考画像などは押さなければよい。"""
     if message.attachments or STORAGE.search(message.content):
-        await message.channel.send("📎 これは提出ですか？ 参考用なら、そのままで大丈夫です。",
-                                   view=buttons(Act("asset_submit", category_id, message.id, "提出する", GREEN)), allowed_mentions=QUIET)
+        ask = await message.channel.send("📎 これは提出ですか？ 参考用なら、そのままで大丈夫です。",
+                                         view=buttons(Act("asset_submit", category_id, message.id, "提出する", GREEN)), allowed_mentions=QUIET)
+        bot.store.run("INSERT OR IGNORE INTO cards VALUES(?,?,?,?,?)", ask.id, category_id, "ask", message.channel.id, message.channel.id)
 
 
 # ---- 依頼 ----
@@ -160,8 +160,8 @@ async def submit(bot, i, category_id, message_id):
         raise Refuse("ファイルかリンクが見つかりません。")
     await i.response.defer()
     no = store.one("SELECT COUNT(*) AS n FROM asset_versions WHERE thread_id=?", thread.id)["n"] + 1
-    version = store.run("INSERT INTO asset_versions(category_id, thread_id, no, message_id, user_id, link) VALUES(?,?,?,?,?,?)",
-                        category_id, thread.id, no, message_id, message.author.id, link.group() if link and not usable else None).lastrowid
+    store.run("INSERT INTO asset_versions(category_id, thread_id, no, message_id, user_id, link) VALUES(?,?,?,?,?,?)",
+                        category_id, thread.id, no, message_id, message.author.id, link.group() if link and not usable else None)
     set_(store, thread.id, status=WAITING, **({"kind": kind} if kind else {}))
     lines = [f"・`{a.filename}`　{f'{a.width}×{a.height}　' if a.width else ''}{size(a.size)}" for a in usable[:10]] or [f"・{link.group()}"]
     if source:
@@ -170,9 +170,9 @@ async def submit(bot, i, category_id, message_id):
     issue = store.one("SELECT * FROM issues WHERE category_id=? AND thread_id=? AND state='open'", category_id, thread.id)
     if issue:
         store.set_issue(category_id, issue["number"], status=tracker.REVIEW, active_at=now(), nudged_at=None)
-    await i.edit_original_response(content=text[:2000], view=buttons(
-        Act("asset_adopt", category_id, version, "採用する", GREEN), Act("asset_fix", category_id, version, "直してほしい"),
-        Act("asset_info", category_id, thread.id, "素材の情報を書く")))
+    await i.edit_original_response(content=text[:2000], view=None)
+    store.run("DELETE FROM cards WHERE message_id=?", i.message.id)
+    await stick.refresh(bot, thread.id, move=True)
     await write_list(bot, category_id)
     await tracker.board(bot, category_id)
 
@@ -196,6 +196,7 @@ async def fix(bot, i, category_id, version_id):
         set_(bot.store, v["thread_id"], status=MAKING)
         bot.store.run("UPDATE issues SET status=? WHERE category_id=? AND thread_id=? AND status=?", tracker.WORKING, category_id, v["thread_id"], tracker.REVIEW)
         await i.response.send_message(f"✏️ <@{v['user_id']}> 第{v['no']}版への意見です（{i.user.display_name}）\n{x[0].strip()}", allowed_mentions=tracker.PING)
+        await stick.refresh(bot, v["thread_id"], move=True)
         await write_list(bot, category_id)
     await i.response.send_modal(Modal(f"第{v['no']}版への意見", [
         field("良い点と、直してほしい点", long=True, limit=1500, hint="例: 色がきれい。輪郭をもう少し太くすると、遠くでも見やすそう")], done))
@@ -284,7 +285,9 @@ async def imported(bot, i, category_id, thread_id):
     if get(bot.store, thread_id)["status"] != MANUAL:
         raise Refuse("もう終わっています。")
     set_(bot.store, thread_id, status=MERGED)
-    await i.response.edit_message(content=f"{i.message.content}\n📦 {i.user.display_name} さんが取り込みました"[:2000], view=None)
+    await i.response.send_message(f"📦 {i.user.display_name} さんが取り込みました。", allowed_mentions=QUIET)
+    await tracker.clear(bot, i)
+    await stick.refresh(bot, thread_id)
     await write_list(bot, category_id)
     row = bot.store.one("SELECT * FROM issues WHERE category_id=? AND thread_id=? AND state='open'", category_id, thread_id)
     if row:

@@ -26,6 +26,11 @@ class Msg:
         self.type, self.clean_content, self.guild, self.channel = discord.MessageType.default, self.content, box.guild, box
         self.pin, self.reactions, self.jump_url = AsyncMock(), [], f"https://discord.com/channels/1/{box.id}/{self.id}"
 
+    @property
+    def components(self):
+        view = self.kw.get("view")
+        return [types.SimpleNamespace(children=[types.SimpleNamespace(custom_id=x.item.custom_id) for x in view.children if hasattr(x, "act")])] if view else []
+
     async def add_reaction(self, emoji): self.reactions.append(emoji)
 
     async def edit(self, **kw):

@@ -520,6 +520,104 @@ class RoomsTest(Base):
         await self.bot.patrol_once()
         self.assertIs(box.messages[-1], m)
 
+    def live(self, box):
+        """ボタンが付いている投稿と、そのボタンの名前。"""
+        return [(m, [x.item.label for x in m.kw["view"].children if hasattr(x, "act")]) for m in box.messages if m.kw.get("view")]
+
+    async def test_thread_has_one_current_set_of_buttons(self):
+        await self.start()
+        n, t = await self.make_issue()
+        (m, names), = self.live(t)
+        self.assertIs(m, t.messages[-1])
+        self.assertIn("自分がやる", names)
+        self.assertNotIn("Issueにする", names)
+        await (await self.press("claim", self.taro, n, t)).fill("src")
+        (m, names), = self.live(t)
+        self.assertTrue("手放す" in names and "自分がやる" not in names and m is t.messages[-1])
+        # 話が続いて流れたら、一番下に出し直す
+        for k in range(12):
+            await self.write(t, self.hana, f"話{k}")
+        (m, _), = self.live(t)
+        self.assertIs(m, t.messages[-1])
+        # 話が止まったあとも同じ
+        await self.write(t, self.hana, "ひとこと")
+        self.assertIsNot(self.live(t)[0][0], t.messages[-1])
+        await self.bot.patrol_once()
+        self.assertIs(self.live(t)[0][0], t.messages[-1])
+        count = len(t.messages)
+        await self.bot.patrol_once()
+        self.assertEqual(len(t.messages), count)
+        # 催促、PR、確認で、必要なボタンに変わる
+        self.store.set_issue(self.c, n, active_at=now() - 9 * DAY)
+        await tracker.nudge(self.bot, self.c)
+        self.assertIn("続ける", self.live(t)[0][1])
+        await self.press("keep", self.taro, n, t)
+        self.assertNotIn("続ける", self.live(t)[0][1])
+        pr = self.gh.new_pull("壁", "taro", f"{n}-a", f"Closes #{n}")
+        await self.go_poll()
+        self.assertIn(f"PR #{pr['number']} を見る", self.live(t)[0][1])
+        box = self.ch("progress_ch")
+        self.assertTrue(any("見る・マージする" in x for _, x in self.live(box)))
+        self.gh.merge(pr, closes=n)
+        await self.go_poll()
+        self.assertFalse(any("見る・マージする" in x for _, x in self.live(box)))   # 終わったPRのボタンは外す
+        (m, names), = self.live(t)
+        self.assertIn("直った・できている", names)
+        await self.press("fixed", self.hana, n, t)
+        self.assertEqual(self.live(t), [])   # 終わったら、ボタンは残さない
+        await self.press("issue_reopen", self.taro, n, t)
+        self.store.set_issue(self.c, n, status="対応中")
+        await self.bot.patrol_once()
+        self.assertEqual(len(self.live(t)), 1)
+
+    async def test_progress_keeps_only_the_newest_buttons(self):
+        await self.start()
+        box = self.ch("progress_ch")
+        data = self.gh.new_issue("スレッドのない作業")
+        await self.go_poll()
+        n = data["number"]
+        await (await self.press("claim", self.taro, n, box)).fill("")
+        await tracker.release(self.bot, self.issue(n), "↩️ 外しました")
+        mine = [m for m, names in self.live(box) if "自分がやる" in names]
+        self.assertEqual(len(mine), 1)
+        self.assertIn("外しました", mine[0].content)
+        await (await self.press("issue_close", self.taro, n, box)).click("終わった")
+        self.assertEqual([names for _, names in self.live(box) if "自分がやる" in names or "開き直す" in names], [])
+
+    async def test_old_buttons_are_swept(self):
+        from app.ui import Act, buttons
+        await self.start()
+        n, t = await self.make_issue()
+        box = self.ch("progress_ch")
+        old = [await t.send("古い", view=buttons(Act("claim", self.c, n, "自分がやる"))), await t.send("古い", view=buttons(Act("topic_issue", self.c, t.id, "Issueにする"))),
+               await box.send("古い", view=buttons(Act("pr_open", self.c, 99, "見る")))]
+        other = await box.send("別のもの", view=buttons(Act("announce", self.c, 1, "出す")))
+        self.store.run("DELETE FROM meta WHERE key LIKE 'swept:%'")
+        await self.bot.patrol_once()
+        await self.bot.patrol_once()
+        self.assertTrue(all(m.kw["view"] is None for m in old))
+        self.assertIsNotNone(other.kw["view"])
+        self.assertEqual(len(self.live(t)), 1)
+
+    async def test_meeting_card_and_polls_stay_visible(self):
+        await self.start()
+        t = await self.meet()
+        self.assertEqual(len(self.live(t)), 1)
+        for k in range(12):
+            await self.write(t, self.taro, f"話{k}")
+        (m, names), = self.live(t)
+        self.assertTrue(m is t.messages[-1] and "会議を終える" in names)
+        plan = self.ch("plan_ch")
+
+        def shown(): return next(m.kw["embed"].description for m, x in self.live(plan) if "投票で決める" in x)
+        self.assertIn(f"<#{t.id}>", shown())   # 次の会議も、#企画 から分かる
+        await self.poll("poll_new", "色", "青\n赤", "3")
+        self.assertIn("投票の受付中: [色]", shown())
+        await self.hit("poll_end", self.taro, self.store.one("SELECT id FROM polls")["id"])
+        self.assertNotIn("受付中", shown())
+        await (await self.press("room_end", self.taro, t.id, t)).click("この内容で残す")
+        self.assertEqual(self.live(t), [])
+
     async def test_forums_are_dressed(self):
         await self.start()
         for key in ("bug_ch", "talk_ch", "asset_ch"):
@@ -698,7 +796,7 @@ class RoomsTest(Base):
         await self.vote(self.taro, "0")
         await self.vote(self.taro, "1")   # 選び直し
         await self.vote(self.hana, "1")
-        shown = self.ch("plan_ch").messages[-1].kw["embed"]
+        shown = next(m.kw["embed"] for m in self.ch("plan_ch").messages if "タイトルの色" in (getattr(m.kw.get("embed"), "title", "") or ""))
         self.assertIn("**赤**　2票", shown.description)
         self.assertIn(str(self.hana.id), (await self.hit("poll_who", self.taro, pid)).said)
         self.assertIn("始めた人", (await self.hit("poll_end", self.hana, pid)).said)

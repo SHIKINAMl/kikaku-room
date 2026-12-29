@@ -5,7 +5,7 @@ import discord
 
 from . import ai, tracker
 from .text import areas_of, cut, similarity
-from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, buttons, field, on
+from .ui import BLUE, GREEN, QUIET, Act, Modal, Refuse, SafeView, field, on
 
 log = logging.getLogger(__name__)
 KINDS = {"bug": "バグ", "feature": "新機能", "change": "仕様変更", "task": "作業", "asset": "素材"}
@@ -25,10 +25,9 @@ DRAFT = """チームの話し合いから、GitHubのIssueの下書きを日本�
 
 async def opened(bot, thread, starter, category_id, kind: str) -> None:
     """新しい話題が立ったとき。"""
+    from . import stick   # 互いに使うため、ここで読み込む
     bot.store.run("INSERT OR IGNORE INTO topics VALUES(?,?,?,?)", thread.id, category_id, kind, starter.author.id)
-    call = f"{bot.user.mention} と呼ぶと、Claudeも話し合いに参加します。" if bot.cfg.ai else ""
-    await thread.send(f"話がまとまったら、下の［Issueにする］ボタンを押してください。流れて見えなくなったら「ボタン」と書くと、もう一度出ます。{call}",
-                      view=buttons(*actions(bot, category_id, thread.id, kind)), allowed_mentions=QUIET)
+    await stick.refresh(bot, thread.id, move=True)
     if kind == "bug" and bot.cfg.ai:
         try:
             data = ai.parse_json(await bot.ask(category_id, CHECK, f"題名: {thread.name}\n本文: {starter.clean_content}\n添付: {len(starter.attachments)}個"))
@@ -37,6 +36,7 @@ async def opened(bot, thread, starter, category_id, kind: str) -> None:
         questions = [cut(str(q), 200) for q in (data.get("questions") or [])[:3]]
         if questions:
             await thread.send("🔎 直しやすくするために、分かる範囲で教えてください。\n" + "\n".join(f"- {q}" for q in questions), allowed_mentions=QUIET)
+            await stick.refresh(bot, thread.id, move=True)
 
 
 def actions(bot, category_id, thread_id, kind: str) -> list:
@@ -47,13 +47,12 @@ def actions(bot, category_id, thread_id, kind: str) -> list:
 
 
 async def typed(bot, message, thread, category_id) -> None:
-    """ボタンの名前を文字で打った人に、押せるボタンを出す。流れてしまったボタンを呼び出すのにも使える。"""
+    """ボタンの名前を文字で打った人に、押せるボタンを一番下に出す。"""
     word = message.clean_content.strip(" 　。「」[]［］").lower()
     if word not in ("issueにする", "issue", "イシューにする", "投票で決める", "会議で話す", "依頼にする", "ボタン"):
         return
-    topic = bot.store.one("SELECT kind FROM topics WHERE thread_id=?", thread.id)
-    if topic:
-        await thread.send("👇 こちらのボタンを押してください。", view=buttons(*actions(bot, category_id, thread.id, topic["kind"])))
+    from . import stick   # 互いに使うため、ここで読み込む
+    await stick.refresh(bot, thread.id, move=True)
 
 
 async def transcript(thread, limit=100) -> str:
